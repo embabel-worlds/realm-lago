@@ -28,6 +28,9 @@ export function instance(Cls, self, gateway) {
 export function shape(cypher) {
   return {
     labels: [...cypher.matchAll(/\(\s*\w*\s*:\s*(\w+)/g)].map((m) => m[1]),
+    /* The owned-scope rewriter refuses a node with no name, and one with no label, even a variable bound earlier. */
+    anonymous: [...cypher.matchAll(/\(\s*:(\w+)/g)].map((m) => m[1]),
+    unlabelled: [...cypher.matchAll(/(?<![\w])\(\s*(\w+)\s*\)/g)].map((m) => m[1]),
     limit: /LIMIT\s+(\d+)\s*$/.exec(cypher.trim())?.[1],
   };
 }

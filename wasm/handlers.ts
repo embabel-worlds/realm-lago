@@ -17,7 +17,12 @@ import { anchorDay, day, PERIODS_PER_YEAR, periodEndsBetween, window } from "./p
 import { CAP, daysBetween, money, num, perCurrency, read, text, uncapped } from "./read.ts";
 import type { Money, Row } from "./read.ts";
 
-const INVOICES = "MATCH (:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.customerExternalId = $customer";
+/*
+ * One customer's invoices, through the customer's own door (lagoInvoicesByCustomer). The books' invoice door
+ * filtered by customer reads the same rows but reports them as truncated against the whole book's total.
+ */
+const INVOICES =
+  "MATCH (books:LagoBooks {scope:'all'})-[:HAS_CUSTOMER]->(c:LagoCustomer)-[:HAS_INVOICE]->(i:LagoInvoice) WHERE c.externalId = $customer";
 
 interface ActiveSubscription {
   externalId: string | null;
@@ -48,8 +53,8 @@ function annualize(amount: number | null, interval: string | null, currency: str
 /* A customer's ACTIVE subscriptions (HAS_SUBSCRIPTION reaches active ones only) with their plans. */
 async function activeSubscriptions(gateway: unknown, customer: string): Promise<ActiveSubscription[]> {
   const rows = await read(gateway, "this customer's active subscriptions",
-    `MATCH (:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = $customer
-     OPTIONAL MATCH (s)-[:ON_PLAN]->(p:LagoPlan)
+    `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = $customer
+     OPTIONAL MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
      RETURN s.externalId AS externalId, s.product AS product, p.name AS planName, p.interval AS interval,
             s.amount AS amount, s.currency AS currency, s.periodEndsOn AS periodEndsOn, s.endingOn AS endingOn,
             s.billingTime AS billingTime, s.subscriptionAt AS subscriptionAt, s.startedOn AS startedOn
@@ -196,7 +201,7 @@ export class LagoInvoice extends Entity {
     if (!id) throw new Error("not a Lago invoice: the object has no id; find one with a query first");
     const rows = await read(this.gateway, "this invoice's metadata",
       `${INVOICES} AND i.id = $id
-       OPTIONAL MATCH (i)-[:HAS_METADATA]->(m:LagoInvoiceMetadata)
+       OPTIONAL MATCH (i:LagoInvoice)-[:HAS_METADATA]->(m:LagoInvoiceMetadata)
        RETURN i.number AS number, i.paymentStatus AS paymentStatus, i.overdue AS overdue, m.key AS key, m.value AS value LIMIT ${CAP}`,
       { customer: customerKey(this.customerExternalId), id });
     if (rows.length === 0) throw new Error(`invoice ${text(this.number) ?? id} is not among ${this.customerExternalId}'s finalized invoices`);
@@ -234,8 +239,8 @@ export class LagoSubscription extends Entity {
     const externalId = text(this.externalId);
     if (!externalId) throw new Error("not a Lago subscription: the object has no externalId; find one with a query first");
     const rows = await read(this.gateway, "this subscription's plan",
-      `MATCH (:LagoBooks {scope:'all'})-[:HAS_ANY_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.externalId = $externalId
-       MATCH (s)-[:ON_PLAN]->(p:LagoPlan)
+      `MATCH (books:LagoBooks {scope:'all'})-[:HAS_ANY_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.externalId = $externalId
+       MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
        RETURN p.code AS code, p.name AS name, p.interval AS interval, s.amount AS amount, s.currency AS currency LIMIT ${CAP}`, { externalId });
     if (rows.length === 0) throw new Error(`no plan was found for subscription ${externalId}`);
     const p = rows[0];

@@ -8,7 +8,9 @@ import { instance, shape, stubGateway } from "./gateway.mjs";
 const OWN = new Set(["LagoBooks", "LagoCustomerSearch", "LagoCustomer", "LagoSubscription", "LagoPlan", "LagoInvoice", "LagoInvoiceMetadata"]);
 function assertOwnReads(g) {
   for (const { cypher } of g.sent.filter((s) => s.cypher)) {
-    const { labels, limit } = shape(cypher);
+    const { labels, limit, unlabelled, anonymous } = shape(cypher);
+    assert.deepEqual(anonymous, [], `every node is named: ${cypher}`);
+    assert.deepEqual(unlabelled, [], `every node carries a label: ${cypher}`);
     for (const l of labels) assert.ok(OWN.has(l), `${l}: ${cypher}`);
     assert.equal(limit, "512", cypher);
   }
