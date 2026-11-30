@@ -13,6 +13,8 @@ export function stubGateway(answers, views = {}) {
         throw new Error(`no canned answer for: ${cypher}`);
       },
     },
+    /* Any other namespace is a realm API or a fixed host operation: recorded, answered from `apis`. */
+    ...Object.fromEntries(Object.entries(views.__apis ?? {}).map(([ns, ops]) => [ns, Object.fromEntries(Object.entries(ops).map(([op, answer]) => [op, async (args) => { sent.push({ api: `${ns}.${op}`, args }); return answer; }]))])),
     views: new Proxy({}, { get: (_t, name) => async (args) => { sent.push({ view: name, args }); return views[name]; } }),
   };
 }

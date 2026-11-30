@@ -110,3 +110,16 @@ test("a subscription's annual value and renewals step by its plan's interval", a
   assert.deepEqual((await s.renewals({ from: "2026-07-01", to: "2026-09-30" })).renewals, ["2026-07-21", "2026-08-21", "2026-09-21"]);
   await assert.rejects(() => s.renewals({ from: "2026-01-01", to: "2030-01-01" }), /at most three years/);
 });
+
+test("the compiled tier's commands are carried over with the same Lago calls", async () => {
+  const g = stubGateway([], { __apis: { lago: {
+    lagoSubscriptionCreate: { subscription: { lago_id: "l1", external_id: "s9", status: "active", plan_code: "pro" } },
+    lagoInvoiceVoid: { invoice: { lago_id: "i1", status: "voided" } },
+  } } });
+  const sub = await instance(LagoCustomer, { externalId: "C-1" }, g).subscribe({ planCode: "pro", subscriptionId: "s9" });
+  assert.equal(sub.external_id, "s9");
+  assert.deepEqual(g.sent[0].args, { subscription: { external_customer_id: "C-1", plan_code: "pro", external_id: "s9" } });
+  assert.equal(await instance(LagoInvoice, { id: "i1", paymentStatus: "pending" }, g).writeOff(), "voided");
+  await assert.rejects(() => instance(LagoInvoice, { id: "i2", number: "N", paymentStatus: "succeeded" }, g).writeOff(), /is paid/);
+  assert.equal(g.sent.length, 2);
+});

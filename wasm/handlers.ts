@@ -12,6 +12,7 @@
  * Money is a value of one currency, major units, and is never added across currencies.
  */
 import { Entity } from "@embabel/realm-types";
+import { LagoCustomerCommands, LagoInvoiceCommands } from "./commands.ts";
 import { history } from "./history.ts";
 import { anchorDay, day, PERIODS_PER_YEAR, periodEndsBetween, window } from "./periods.ts";
 import { CAP, daysBetween, money, num, perCurrency, read, text, uncapped } from "./read.ts";
@@ -85,7 +86,7 @@ const said = (ms: Money[]) => ms.map((m) => `${m.amount.toFixed(2)} ${m.currency
  * `MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:LagoCustomer) WHERE c.externalId = 'C-1042' RETURN c`,
  * or by name through `(:LagoCustomerSearch {term:'acme'})-[:FINDS]->(c)`.
  */
-export class LagoCustomer extends Entity {
+export class LagoCustomer extends LagoCustomerCommands {
   declare externalId: string;
   declare name: string;
 
@@ -183,7 +184,7 @@ export class LagoCustomer extends Entity {
  * One finalized Lago invoice. Find a customer's with
  * `MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.customerExternalId = 'C-1042' RETURN i`.
  */
-export class LagoInvoice extends Entity {
+export class LagoInvoice extends LagoInvoiceCommands {
   declare id: string;
   declare number: string;
   declare customerExternalId: string;
