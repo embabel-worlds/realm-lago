@@ -152,9 +152,8 @@ print(",".join(f"{k}:{v}" for k, v in sorted(c.items())))')"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.issuedOn = '$DAY' RETURN count(i) AS n")
 check "invoices Lago issued on $DAY" "$DAY_INVOICES" "$(echo "$R" | n)"
 at_most "invoices Lago issued on one day" 1 "$(calls "$R")"
-V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$DAY\",\"issuedTo\":\"$DAY\",\"limit\":100000}")
-check "view: invoices issued in a one-day window" "$DAY_INVOICES" "$(rows "$V")"
-at_most "view: invoices issued in a one-day window" 1 "$(vcalls "$V")"
+# LagoInvoicesIssued's window is the business's issue day, which Lago cannot filter on: it is
+# reconciled in Ld below, and Lago's own day stays a one-call traversal, checked above.
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.planCode = '$PLAN_CODE' RETURN count(s) AS n")
 check "active subscriptions on plan $PLAN_CODE" "$PLAN_SUBS" "$(echo "$R" | n)"
 at_most "a count on one plan is Lago's own total" 1 "$(calls "$R")"
@@ -341,6 +340,57 @@ else
   echo "  SKIP a near name some customer has exactly: '$NEAR' is a real customer's name here"
 fi
 rm -f "$NEARF"
+
+echo "== Ld: the business's issue, due and paid days, read from the metadata with Lago's as fallback =="
+# Truth: every finalized invoice from Lago, its `dates` metadata parsed here, independently of the
+# realm's compute. The window is a calendar month by the business's day that holds both a migrated
+# invoice and one Lago raised itself, where the book has one, so the fallback is inside the figure.
+BDF=$(mktemp)
+LAGO="$LAGO" python3 - "$PROBE_ID" "$BDF" <<'PY'
+import json, os, sys, collections, urllib.request
+probe, out = sys.argv[1], sys.argv[2]
+def every(path, name):
+    page = 1
+    while page:
+        req = urllib.request.Request(f"{os.environ['LAGO']}/api/v1{path}&per_page=200&page={page}", headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})
+        d = json.load(urllib.request.urlopen(req)); yield from d[name]; page = d["meta"].get("next_page")
+def own(i, part):
+    for m in i.get("metadata") or []:
+        if m["key"] == "dates":
+            for p in m["value"].split(";"):
+                k, _, v = p.partition("=")
+                if k == part and len(v) >= 10: return v[:10]
+    return None
+inv = list(every("/invoices?status=finalized", "invoices"))
+issued = {i["lago_id"]: own(i, "issued") or i["issuing_date"] for i in inv}
+months = collections.defaultdict(lambda: [0, 0])
+for i in inv: months[issued[i["lago_id"]][:7]][0 if own(i, "issued") else 1] += 1
+fits = sorted(m for m, (a, b) in months.items() if a + b <= 500)
+both = [m for m in fits if all(months[m])]
+month = (both or fits)[-1]
+import calendar
+y, mo = map(int, month.split("-"))
+frm, to = f"{month}-01", f"{month}-{calendar.monthrange(y, mo)[1]:02d}"
+mine = sorted(f"{i['number']}:{issued[i['lago_id']]}" for i in inv if i["customer"]["external_id"] == probe)
+json.dump({"differ": sum(issued[i["lago_id"]] != i["issuing_date"] for i in inv),
+           "paid": sum(own(i, "paid") is not None for i in inv),
+           "from": frm, "to": to, "inWindow": sum(frm <= issued[i["lago_id"]] <= to for i in inv),
+           "mixed": "both clocks" if both else "one clock", "probeDays": ",".join(mine)}, open(out, "w"))
+PY
+bt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$BDF" "$1"; }
+FROM=$(bt from) TO=$(bt to)
+echo "  window $FROM..$TO by the business's day ($(bt mixed)): $(bt inWindow) invoices; $(bt differ) whose own day is not Lago's; $(bt paid) with a paid day"
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn <> i.issuedOn RETURN count(i) AS n")
+check "invoices whose business issue day is not Lago's" "$(bt differ)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessPaidOn IS NOT NULL RETURN count(i) AS n")
+check "invoices with a business paid day" "$(bt paid)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn >= '$FROM' AND i.businessIssuedOn <= '$TO' RETURN count(i) AS n")
+check "invoices issued in the window, by the business's day" "$(bt inWindow)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"limit\":100000}")
+check "view: invoices issued in the window, by the business's day" "$(bt inWindow)" "$(vans "$V" 'print(len(d["data"]))')"
+V=$(view LagoCustomerInvoices "$(jargs customer "$PROBE_ID")")
+check "view: one customer's invoices carry the business's issue day" "$(bt probeDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
+rm -f "$BDF"
 
 if [ -z "$SKIP_ACCOUNT_JOIN" ]; then
   echo "== L3: an account the CRM knows reaches what billing knows =="

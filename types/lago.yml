@@ -39,6 +39,10 @@
 # migrated into Lago keeps the business's own dates beside them — an invoice's in its metadata
 # (`dates`: issued=…;due=…;paid=…), a subscription's start as `subscriptionAt`. The two differ for
 # anything that existed before Lago did, and every date property below says which clock it reads.
+# An invoice carries the business's clock as properties of its own — businessIssuedOn,
+# businessDueOn, businessPaidOn — read from that metadata and falling back to Lago's date where an
+# invoice has none, so a question about when something was issued filters a field instead of
+# parsing text, and an invoice Lago raised itself is not dropped for lacking the metadata.
 #
 # WHAT THE CONTRACT ASKS FOR AND THIS REALM CANNOT YET GIVE. These are absent rather than faked:
 #   accountKey    would be the domain out of `url`, and the spine's normalization is the one
@@ -289,8 +293,8 @@
   description: >-
     One finalized bill in Lago (no drafts or voids); a BillingInvoice. Identity: id; people say
     number. paymentStatus is the fact: pending (unpaid), succeeded (paid), failed (collection
-    failed). Money in cents of currency; amount, amountDue in major units. issuedOn is Lago's date;
-    a migrated book's own: metadata 'dates'.
+    failed). Money in cents of currency; amount, amountDue in major units. businessIssuedOn is the
+    day it was issued by the business's clock (use it for "issued in"); issuedOn is Lago's.
   properties:
     id: { identity: true, description: "Lago's own id for the invoice (lago_id)." }
     number: "The invoice number printed on it (slug-sequence, e.g. ACME-001-002). Unique; not sent to Lago as a filter."
@@ -319,6 +323,9 @@
         subscription invoices carry their billing day. Bare-date bounds (>=, <=, =) are sent to Lago.
     dueOn: { format: yyyy-MM-dd, description: "The day payment is due by Lago's reckoning: issuedOn plus netPaymentTerm. Lago's clock, like issuedOn; a migrated book's own due date is the `due=` part of its `dates` metadata." }
     netPaymentTerm: { type: int, unit: days, description: "Days between issue and due date on this invoice." }
+    businessIssuedOn: { format: yyyy-MM-dd, description: "The day it was issued by the BUSINESS'S clock: the `issued=` day of its `dates` metadata for an invoice migrated from another system, else issuedOn (Lago raised it, and Lago's day is the real one). THE date for \"issued in <period>\". Applied after the read, not sent to Lago." }
+    businessDueOn: { format: yyyy-MM-dd, description: "The day payment was due by the business's clock: the `due=` day of its `dates` metadata, else dueOn. overdue is still Lago's reckoning." }
+    businessPaidOn: { format: yyyy-MM-dd, description: "The day it was paid by the business's clock: the `paid=` day of its `dates` metadata. Empty while unpaid, and for an invoice Lago raised itself, since Lago records no payment date." }
     createdAt: { format: "ISO 8601 timestamp, UTC", description: "When Lago created the record. Lago's clock." }
     invoiceType: "subscription, one_off, add_on, credit, advance_charges or progressive_billing. subscription: one period of a subscription; one_off: raised by hand or API; credit: wallet credits bought. Sent to Lago."
     sourceUrl: "Opens this invoice in Lago's UI."
@@ -368,11 +375,12 @@
         RETURN i.customerName AS customer, i.currency AS currency, sum(i.amountDue) AS owed,
                count(i) AS unpaidInvoices
         ORDER BY owed DESC
-    # STEERING — a window on issuedOn written as bare dates is sent to Lago; both bounds inclusive.
+    # STEERING — "issued in" a period is the business's issue day, businessIssuedOn: a migrated
+    # invoice's own day, else Lago's. Filtering issuedOn would count the day a book was loaded.
     - q: "how much did we invoice in October 2026"
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.issuedOn >= '2026-10-01' AND i.issuedOn <= '2026-10-31'
+        WHERE i.businessIssuedOn >= '2026-10-01' AND i.businessIssuedOn <= '2026-10-31'
         RETURN i.currency AS currency, count(i) AS invoices, sum(i.amount) AS invoiced
     # STEERING — the business's own dates for a migrated invoice are in its `dates` metadata, not issuedOn.
     - q: "when was invoice INV-1001 really issued and paid"
@@ -380,7 +388,8 @@
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)-[:HAS_METADATA]->(m:LagoInvoiceMetadata)
         WHERE m.key = 'source' AND m.value CONTAINS '|INV-1001|'
         MATCH (i)-[:HAS_METADATA]->(d:LagoInvoiceMetadata {key: 'dates'})
-        RETURN i.number AS lagoNumber, i.issuedOn AS issuedInLago, d.value AS businessDates
+        RETURN i.number AS lagoNumber, i.issuedOn AS issuedInLago, i.businessIssuedOn AS issued,
+               i.businessPaidOn AS paid, d.value AS businessDates
 
 - name: LagoInvoiceMetadata
   visibility: internal
