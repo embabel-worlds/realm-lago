@@ -77,6 +77,7 @@ every Lago release accepts.
 | one customer by external id | `customers?external_id=` | 1 |
 | one customer by name (`LagoCustomerSearch`, `LagoCustomerInvoices`) | `customers?search_term=`, then `invoices?external_customer_id=` | 2 |
 | one customer's invoices, subscriptions | `external_customer_id=` | 1 each |
+| the subscription an invoice bills (`BILLED_FOR`) | `invoices/{lago_id}`, which alone carries `subscriptions` | 1 per invoice |
 | invoices by payment status, currency, type, overdue, lost dispute, amount range | `payment_status=`, `currency=`, `invoice_type=`, `payment_overdue=`, `payment_dispute_lost=true`, `amount_from=`/`amount_to=` | one page per 200 matching |
 | invoices issued in a window (bare `YYYY-MM-DD` bounds, `>=`, `<=`, `=`) | `issuing_date_from=`/`issuing_date_to=` | one page per 200 in the window |
 | the latest invoices (`ORDER BY issuedOn DESC LIMIT n`) | Lago's own order, newest issued first | the pages holding n |

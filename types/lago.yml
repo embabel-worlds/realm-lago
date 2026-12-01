@@ -202,6 +202,7 @@
     terminatedOn: { format: "ISO 8601 timestamp, UTC", description: "When it was terminated (ended after running), Lago's clock; empty while it runs." }
     createdAt: { format: "ISO 8601 timestamp, UTC", description: "When the record was created IN LAGO — Lago's clock, which for a migrated book is the migration day." }
     scopeKey: "Bookkeeping: the books scope this subscription was fetched under. Not a business fact."
+    invoiceId: "Bookkeeping: the invoice (LagoInvoice.id) this subscription was reached from by BILLED_FOR. Not a business fact."
   virtualJoins:
     # implicitDoor: with two doors from the books, a bare MATCH (s:BillingSubscription) needs telling
     # which population it means; it means the subscriptions that bill.
@@ -230,6 +231,11 @@
         recordKeyField: customerExternalId, producer: lagoSubscriptionsByCustomerAnyStatus,
         materializedKeyField: customerExternalId, sweepDoor: lagoSubscriptionsAnyStatus,
         description: "A customer's subscriptions in every status — what they had, and when it ended: one call per customer." }
+    # The invoice side of billing: which subscription's period an invoice bills. Lago puts it on the
+    # single-invoice read only, so this is one call per invoice (producers/lago.yml).
+    - { anchorLabel: LagoInvoice, relationship: BILLED_FOR, keyField: id,
+        recordKeyField: invoiceId, producer: lagoSubscriptionsByInvoice,
+        description: "The subscription an invoice bills: one for a subscription invoice, none for a one-off. One call per invoice, so walk it from invoices already narrowed (one customer's, one window's), never from the whole book." }
   examples:
     # STEERING — churn is TERMINATED, reached through HAS_ANY_SUBSCRIPTION; the plain edge is active only.
     - q: "which subscriptions ended this year"
@@ -288,6 +294,7 @@
     number. paymentStatus is the fact: pending (unpaid), succeeded (paid), failed (collection
     failed). Money in cents of currency; amount, amountDue in major units. businessIssuedOn is the
     day it was issued by the business's clock (use it for "issued in"); issuedOn is Lago's.
+    BILLED_FOR reaches the subscription it bills.
   properties:
     id: { identity: true, description: "Lago's own id for the invoice (lago_id)." }
     number: "The invoice number printed on it (slug-sequence, e.g. ACME-001-002). Unique; not sent to Lago as a filter."
@@ -375,6 +382,15 @@
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
         WHERE i.businessIssuedOn >= '2026-10-01' AND i.businessIssuedOn <= '2026-10-31'
         RETURN i.currency AS currency, count(i) AS invoices, sum(i.amount) AS invoiced
+    # STEERING — the subscription (and through it the plan) an invoice bills is BILLED_FOR, walked
+    # from invoices already narrowed to one customer.
+    - q: "which plan did each of customer C-1042's invoices bill"
+      cypher: |
+        MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
+        WHERE i.customerExternalId = 'C-1042'
+        OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan)
+        RETURN i.number AS invoice, i.invoiceType AS invoiceType, s.externalId AS subscription,
+               p.name AS plan
     # STEERING — the business's own dates for a migrated invoice are in its `dates` metadata, not issuedOn.
     - q: "when was invoice INV-1001 really issued and paid"
       cypher: |

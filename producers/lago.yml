@@ -561,3 +561,42 @@
     businessDueOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'due=' AND size(p) >= 14 | substring(p, 4, 10)])]), r.dueOn)"
     businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
   cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }
+
+# THE SUBSCRIPTIONS AN INVOICE BILLS. Lago's invoice LIST carries no subscriptions; the single-invoice
+# read does (`invoice.subscriptions`, each in the subscriptions list's own shape), so this is one call
+# per invoice, keyed by Lago's id. It is the edge from an invoice a question already holds — one
+# customer's, one window's — not a way to read the book: the subscription a book's invoices bill is
+# thousands of calls, and a question that wants subscriptions starts from the subscriptions. A
+# one-off invoice bills none and answers an empty list. A finalized invoice's subscriptions never
+# change, but the subscription's own status does, so the window is the subscriptions list's.
+- name: lagoSubscriptionsByInvoice
+  kind: api
+  operation: lagoInvoiceGet
+  records: "$.invoice.subscriptions[*]"
+  # `keyArgs`: the id is a PATH parameter, sent as a scalar, one call per key.
+  keyArgs: [lago_id]
+  echoKeyAs: invoiceId
+  pushdown: []
+  project:
+    id: lago_id
+    externalId: external_id
+    customerExternalId: external_customer_id
+    product: name
+    planCode: plan_code
+    nextPlanCode: next_plan_code
+    status: status
+    billingTime: billing_time
+    amountCents: plan_amount_cents
+    currency: plan_amount_currency
+    subscriptionAt: subscription_at
+    startedOn: started_at
+    periodStartedOn: current_billing_period_started_at
+    periodEndsOn: current_billing_period_ending_at
+    endingOn: ending_at
+    canceledOn: canceled_at
+    cancellationReason: cancellation_reason
+    terminatedOn: terminated_at
+    createdAt: created_at
+  compute:
+    amount: "toFloat(r.amountCents) / 100.0"
+  cache: { kind: ttl, seconds: 300, negativeTtlSeconds: 300 }

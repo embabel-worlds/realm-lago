@@ -438,6 +438,36 @@
     }
    }
   },
+  "/invoices/{lago_id}": {
+   "get": {
+    "operationId": "lagoInvoiceGet",
+    "summary": "One invoice by Lago's id, with the subscriptions it bills",
+    "description": "The single-invoice read. Unlike the list, it carries `subscriptions`: every subscription whose period this invoice bills (one for a subscription invoice, none for a one-off), each in the same shape the subscriptions list returns. A one-off invoice answers an empty list.",
+    "parameters": [
+     {
+      "name": "lago_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Lago's own id for the invoice (lago_id), as LagoInvoice.id holds it."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "invoice is the record; invoice.subscriptions the subscriptions it bills.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/invoices/{lago_id}/void": {
    "post": {
     "operationId": "lagoInvoiceVoid",
