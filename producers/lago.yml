@@ -490,6 +490,14 @@
     amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
     amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
     disputeLost: "r.disputeLostOn IS NOT NULL"
+    # The business's own dates, where a migrated book left them in the `dates` metadata entry
+    # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
+    # Lago dates are the real ones. Read from the raw `metadata` list, which no projection can hold.
+    # A part that is empty or not a whole day reads as absent, so it falls back rather than
+    # comparing a fragment of text as a date. No paid fallback: Lago records no payment date.
+    businessIssuedOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'issued=' AND size(p) >= 17 | substring(p, 7, 10)])]), r.issuedOn)"
+    businessDueOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'due=' AND size(p) >= 14 | substring(p, 4, 10)])]), r.dueOn)"
+    businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
   # A finalized invoice's amounts never change; its PAYMENT STATUS does, the moment somebody marks
   # it paid, and that is what every unpaid question reads. Two minutes, for an empty answer too.
   cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }
@@ -544,4 +552,12 @@
     amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
     amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
     disputeLost: "r.disputeLostOn IS NOT NULL"
+    # The business's own dates, where a migrated book left them in the `dates` metadata entry
+    # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
+    # Lago dates are the real ones. Read from the raw `metadata` list, which no projection can hold.
+    # A part that is empty or not a whole day reads as absent, so it falls back rather than
+    # comparing a fragment of text as a date. No paid fallback: Lago records no payment date.
+    businessIssuedOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'issued=' AND size(p) >= 17 | substring(p, 7, 10)])]), r.issuedOn)"
+    businessDueOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'due=' AND size(p) >= 14 | substring(p, 4, 10)])]), r.dueOn)"
+    businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
   cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }

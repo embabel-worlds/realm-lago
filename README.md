@@ -136,7 +136,7 @@ not faked:
 | Vocabulary | Here | Why |
 |---|---|---|
 | `accountKey` on a billing record | — | It would be the domain out of `url`. Reach the account by `BILLED_AS` instead. |
-| `BillingInvoice.paidOn` | — | Open-source Lago records no payment, so it has no paid date. A migrated book's own paid date is in the invoice's `dates` metadata. |
+| `BillingInvoice.paidOn` | `businessPaidOn`, for a migrated invoice | Open-source Lago records no payment, so it has no paid date. A migrated book's own paid date is in the invoice's `dates` metadata, which `businessPaidOn` reads; it is not offered as `paidOn`, which would read empty on every paid invoice Lago raised itself. |
 | `BillingSubscription.interval` | `ON_PLAN` → `LagoPlan.interval` | The period is on the plan, which Lago's subscription listing does not inline. `LagoRecurringRevenue` annualizes through it. |
 | `PaymentAttempt` | `LagoInvoiceMetadata` | Lago records attempts only when connected to a payment processor, and exposes them on its paid tier. A business that keeps its own record does so in invoice metadata. Reason from `paymentStatus`. |
 
@@ -154,5 +154,11 @@ due `netPaymentTerm` days later, and is not `overdue` by Lago's reckoning howeve
 says it is. The book's own issue, due and paid dates travel in each invoice's metadata (`dates`:
 `issued=…;due=…;paid=…`), which is the honest place for a fact Lago was not allowed to hold, and a
 subscription keeps the business's start as `subscriptionAt`. An invoice Lago generated itself, from
-a subscription's billing period, has real dates and no metadata. The window parameters of the views
-are Lago's issue dates.
+a subscription's billing period, has real dates and no metadata.
+
+So an invoice carries both clocks as fields: `businessIssuedOn`, `businessDueOn` and
+`businessPaidOn` read the `dates` metadata and fall back to Lago's `issuedOn` and `dueOn` where an
+invoice has none (there is no paid fallback: Lago records no payment date). The views' issue-date
+windows, and their `issuedOn` and `dueOn` columns, are the business's days; `issuedInLago` is
+Lago's. A window on the business's day is applied after the read, since Lago's own filter is on its
+day; a traversal that wants Lago's day filters `issuedOn`, which is still sent to Lago.
