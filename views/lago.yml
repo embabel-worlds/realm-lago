@@ -267,13 +267,51 @@
     ORDER BY annualRecurring DESC
     LIMIT $limit
 
+# One customer's subscriptions, every status, each with its plan's NAME: a subscription carries only
+# its plan's code, and its own name (`product`) is what its invoices print, which can read like a
+# plan and is not one. Exact customer only, like every view that returns a figure.
+- name: LagoCustomerSubscriptions
+  description: >-
+    One customer's subscriptions in every status, by exact name or external id: plan name and code,
+    status, start, next renewal, price per period and currency. THE answer for "what plan is
+    <customer> on", "does <customer> have a subscription", "when does <customer> renew", "did
+    <customer> cancel". plan is the plan's name; product is what the subscription's invoices print,
+    not the plan. A near name is a different customer, and no rows for this name is the answer.
+    A few calls: the search, their subscriptions, and each plan (cached an hour).
+  outputLabel: CustomerSubscriptionRow
+  params:
+    customer:
+      type: string
+      required: true
+      description: "The customer: their exact name, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only."
+    status:
+      type: string
+      default: ""
+      description: "Only this status, Lago's word exactly: active, pending, incomplete, terminated or canceled. Empty = every status."
+  # The search finds a superset; the WHERE keeps exactly the customer asked about. Their subscriptions
+  # in every status are one call (read whole), and each plan is a lookup cached for an hour.
+  cypher: |
+    MATCH (q:LagoCustomerSearch {term: $customer})-[:FINDS]->(c:BillingCustomer)
+    WHERE c.name = $customer OR c.externalId = $customer
+    MATCH (c)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
+    WHERE ($status = '' OR s.status = $status)
+    OPTIONAL MATCH (s)-[:ON_PLAN]->(p:BillingPlan)
+    RETURN c.name AS customer, c.externalId AS customerExternalId, s.externalId AS subscription,
+           p.name AS plan, s.planCode AS planCode, p.interval AS interval, s.product AS product,
+           s.status AS status, s.subscriptionAt AS startedOn,
+           CASE WHEN s.status = 'active' THEN s.periodEndsOn END AS renewsOn,
+           s.endingOn AS endingOn, s.terminatedOn AS terminatedOn, s.canceledOn AS canceledOn,
+           s.amount AS amountPerPeriod, s.currency AS currency
+    ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 WHEN 'incomplete' THEN 2 ELSE 3 END,
+             startedOn DESC, subscription
+
 - name: LagoSubscriptionsByStatus
   description: >-
-    Subscriptions in one status, most recently ended or started first. THE answer for "which
-    subscriptions were terminated / churned" (status terminated), "what starts soon" (pending),
-    "canceled before they started" (canceled). The status is sent to Lago, so only that status is
-    read. Rows name the customer by external id; LagoCustomerInvoices or HAS_CUSTOMER by externalId
-    gives the name.
+    Subscriptions in one status, most recently ended or started first, each with its customer's
+    name and its plan's name. THE answer for "which subscriptions were terminated / churned" (status
+    terminated), "what starts soon" (pending), "canceled before they started" (canceled). The status
+    is sent to Lago, so only that status is read. For ONE customer's subscriptions use
+    LagoCustomerSubscriptions.
   outputLabel: SubscriptionStatusRow
   params:
     status:
@@ -284,11 +322,22 @@
       type: int
       default: 200
       description: "Maximum subscriptions."
+  # Names, staged: the subscriptions in the status are read first, then their customers in one read
+  # of the customer book (cached ten minutes) matched by external id, then each plan by code. Matched
+  # as one pattern, subscriptions times customers exceeds the engine's match budget on a book of
+  # thousands; staged, the customer book is read once whatever the number of subscriptions.
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
     WHERE s.status = $status
-    RETURN s.customerExternalId AS customerExternalId, s.externalId AS subscription,
-           s.product AS product, s.planCode AS planCode, s.status AS status,
+    WITH b, collect(s) AS subs, collect(DISTINCT s.customerExternalId) AS ids
+    OPTIONAL MATCH (b)-[:HAS_CUSTOMER]->(c:BillingCustomer)
+    WHERE c.externalId IN ids
+    WITH subs, collect(c) AS customers
+    UNWIND subs AS s
+    OPTIONAL MATCH (s)-[:ON_PLAN]->(p:BillingPlan)
+    RETURN head([c IN customers WHERE c.externalId = s.customerExternalId | c.name]) AS customer,
+           s.customerExternalId AS customerExternalId, s.externalId AS subscription,
+           p.name AS plan, s.product AS product, s.planCode AS planCode, s.status AS status,
            s.amount AS amountPerPeriod, s.currency AS currency, s.subscriptionAt AS subscriptionAt,
            s.startedOn AS startedOn, s.terminatedOn AS terminatedOn, s.canceledOn AS canceledOn,
            s.cancellationReason AS cancellationReason
