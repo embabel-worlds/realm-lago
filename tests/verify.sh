@@ -421,6 +421,25 @@ V=$(view LagoSubscriptionsByStatus '{"status":"active","limit":100000}')
 check "view: subscriptions by status name their customer and plan" "$(st activeNamed | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted({"%s:%s:%s" % (r["subscription"], r["customer"], r["plan"]) for r in d["data"]})))' | shasum | cut -c1-12)"
 rm -f "$SBF"
 
+echo "== Lb: the subscription an invoice bills =="
+# Truth: Lago's single-invoice read, for each of the probe customer's invoices.
+LBF=$(mktemp)
+LAGO="$LAGO" python3 - "$PROBE_ID" "$LBF" <<'PY'
+import json, os, sys, urllib.request
+probe, out = sys.argv[1], sys.argv[2]
+def get(path):
+    return json.load(urllib.request.urlopen(urllib.request.Request(os.environ["LAGO"] + "/api/v1" + path, headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})))
+inv = get(f"/invoices?status=finalized&external_customer_id={probe}&per_page=200")["invoices"]
+links = []
+for i in inv:
+    subs = get("/invoices/" + i["lago_id"])["invoice"].get("subscriptions") or []
+    links += [f"{i['number']}:{s['external_id']}" for s in subs] or [f"{i['number']}:None"]
+json.dump({"links": ",".join(sorted(links))}, open(out, "w"))
+PY
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.customerExternalId = '$PROBE_ID' OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription) RETURN i.number AS invoice, s.externalId AS subscription")
+check "one customer's invoices reach the subscriptions they bill" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["links"])' "$LBF")" "$(kans "$R" 'print(",".join(sorted("%s:%s" % (r["invoice"], r["subscription"]) for r in d["rows"])))')"
+rm -f "$LBF"
+
 if [ -z "$SKIP_ACCOUNT_JOIN" ]; then
   echo "== L3: an account the CRM knows reaches what billing knows =="
   # Accounts exist once a CRM realm's customers have been read; read them.
