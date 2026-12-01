@@ -12,7 +12,9 @@
 # figures of a near-named one reported as the asked one's are a wrong answer that reads as a right
 # one. So a fragment never reaches a figure: LagoFindCustomer turns it into candidate names and
 # external ids, with no amounts, and the caller then asks about one of them by its exact name or id.
-# `customerMatch` is still accepted, so a caller that sends it is not refused, and has no effect.
+# There is no `customerMatch` any more: the engine refuses an argument a view does not declare, and
+# says which it does, so a caller still sending it learns that in one call rather than getting a
+# fuzzy match back.
 # Optional filters are written `($p = '' OR x.prop = $p)`: the engine reads a spliced parameter as a
 # constant, so an empty one drops the filter and a set one is the plain predicate, which is sent to
 # Lago wherever a rule covers it (producers/lago.yml says which).
@@ -43,10 +45,6 @@
       type: string
       default: ""
       description: "Only this customer: their exact name, or their exact external id. Empty = every customer. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
-    customerMatch:
-      type: string
-      default: "exact"
-      description: "Accepted and ignored: `customer` always matches exactly, because a near name is a different customer. To find a customer from a fragment, run LagoFindCustomer and pass the exact name or external id it returns."
     currency:
       type: string
       default: ""
@@ -121,10 +119,6 @@
       type: string
       required: true
       description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only."
-    customerMatch:
-      type: string
-      default: "exact"
-      description: "Accepted and ignored: `customer` always matches exactly, because a near name is a different customer. To find a customer from a fragment, run LagoFindCustomer and pass the exact name or external id it returns."
     paymentStatus:
       type: string
       default: ""
