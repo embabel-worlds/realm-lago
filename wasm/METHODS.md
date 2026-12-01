@@ -40,7 +40,8 @@ calls.
   plan it is on.
 - `renewals({from, to})` gives every period end inside a window.
 
-Writes are left out. Money is `{ amount, currency }`, and amounts are never added across
+Writes are left out, and every method above is declared `@Reads()`: the host runs it with writes
+refused, and a customer, invoice or subscription it is called on is not read again after it. Money is `{ amount, currency }`, and amounts are never added across
 currencies. A window is `{ from, to }` in days and is at most three years. A method whose read did
 not complete throws instead of answering from part of the data.
 

@@ -9,9 +9,12 @@
  * its doc comment. A method reads this realm's own types through `this.gateway.realm.query`, with
  * the customer's external id sent to Lago, so it costs one customer's calls and never the book.
  *
+ * Every method here only reads, and says so with `@Reads()`: the host then dispatches it with writes
+ * refused and leaves the entity it was called on as it was, rather than reading it again afterwards.
+ *
  * Money is a value of one currency, major units, and is never added across currencies.
  */
-import { Entity } from "@embabel/realm-types";
+import { Entity, Reads } from "@embabel/realm-types";
 import { LagoCustomerCommands, LagoInvoiceCommands } from "./commands.ts";
 import { history } from "./history.ts";
 import { anchorDay, day, PERIODS_PER_YEAR, periodEndsBetween, window } from "./periods.ts";
@@ -98,6 +101,7 @@ export class LagoCustomer extends LagoCustomerCommands {
    * arrears (overdue amountDue), outstanding (all amountDue), and the counts of failed collections
    * and lost disputes. Lago's clock: a migrated invoice's own dates are in its collection().
    */
+  @Reads()
   async standing() {
     const rows = await read(this.gateway, "this customer's invoices",
       `${INVOICES} RETURN i.number AS number, i.paymentStatus AS paymentStatus, i.overdue AS overdue, i.currency AS currency,
@@ -142,6 +146,7 @@ export class LagoCustomer extends LagoCustomerCommands {
    * as annualRecurring per currency, with the subscriptions behind it; and owed, what its unpaid
    * (pending or failed) invoices still owe now, per currency. Usage charges and taxes are not in it.
    */
+  @Reads()
   async exposure() {
     const customer = customerKey(this.externalId);
     const subs = await activeSubscriptions(this.gateway, customer);
@@ -164,6 +169,7 @@ export class LagoCustomer extends LagoCustomerCommands {
    * to end (endingOn), with the price per period. from and to are days (YYYY-MM-DD); from is
    * today's UTC day and to 90 days after it when left out; at most three years.
    */
+  @Reads()
   async renewals(args?: { from?: string; to?: string }) {
     const { from, to } = window(args?.from, args?.to, 90);
     const subs = await activeSubscriptions(this.gateway, customerKey(this.externalId));
@@ -197,6 +203,7 @@ export class LagoInvoice extends LagoInvoiceCommands {
    * in order with its status, method and failure code, the failed attempts, refunds and disputes.
    * An invoice Lago raised itself carries no metadata, so those parts are empty.
    */
+  @Reads()
   async collection() {
     const id = text(this.id);
     if (!id) throw new Error("not a Lago invoice: the object has no id; find one with a query first");
@@ -236,6 +243,7 @@ export class LagoSubscription extends Entity {
    * through the plan's interval, never by assuming monthly") times its plan's periods per year
    * (weekly 52, monthly 12, quarterly 4, semiannual 2, yearly 1), as money, with the plan it is on.
    */
+  @Reads()
   async annualValue() {
     const externalId = text(this.externalId);
     if (!externalId) throw new Error("not a Lago subscription: the object has no externalId; find one with a query first");
@@ -261,6 +269,7 @@ export class LagoSubscription extends Entity {
    * to are days (YYYY-MM-DD); from is today's UTC day and to 365 days after it when left out; at
    * most three years.
    */
+  @Reads()
   async renewals(args?: { from?: string; to?: string }) {
     const { from, to } = window(args?.from, args?.to, 365);
     const first = day(this.periodEndsOn);

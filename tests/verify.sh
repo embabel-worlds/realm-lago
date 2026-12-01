@@ -8,7 +8,9 @@
 # Four layers, each against the one before: Lago itself; what a narrow question COSTS (it must
 # be sent to Lago narrowed, so one customer is a call or two, not the book); a traversal through
 # the business vocabulary's labels; the saved views. A figure that reconciles at the view and not
-# at the traversal means the view is compensating for something, and that is a finding.
+# at the traversal means the view is compensating for something, and that is a finding. Beside them,
+# Lm checks through the code door which methods are declared read-only, and what reading a tracked
+# customer again by its identity costs.
 #
 # The cost layer reads the appliance's own count of source calls (`apiCalls` on a query,
 # `metrics.externalCalls` on a view). Set LAGO_CONTAINER to the Lago API container's name
@@ -189,6 +191,62 @@ for name, match in want.items():
 ' "$PROBE_ID" "$PROBE_NAME" "$DAY" "$PLAN_CODE"
 else
   echo "  SKIP Lago's request log: set LAGO_CONTAINER to the Lago API container to read the raw requests"
+fi
+
+echo "== Lm: the types' methods, as a code-mode script sees them =="
+# Through the appliance's MCP code door (code_mode), as an agent calls them: the methods that only
+# read are declared so (`@Reads()`, read by the host into the world's method table), and a tracked
+# customer read again by its identity — what refresh() sends, live, past every cache — is one call.
+# Set SKIP_CODE_MODE=1 where the code door is not reachable.
+if [ -z "${SKIP_CODE_MODE:-}" ]; then
+  M=$(PROBE_ID="$PROBE_ID" APPLIANCE="$APPLIANCE" python3 - <<'PY'
+import base64, json, os, urllib.request
+url = os.environ["APPLIANCE"] + os.environ.get("MCP_PATH", "/mcp/chat")
+auth = ("Bearer " + os.environ["TOKEN"]) if os.environ.get("TOKEN") else "Basic " + base64.b64encode(os.environ["AUTH"].encode()).decode()
+H = {"Authorization": auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+def post(body, sid=None):
+    r = urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), dict(H, **({"Mcp-Session-Id": sid} if sid else {}))), timeout=300)
+    return r.headers.get("Mcp-Session-Id"), r.read().decode()
+script = """
+const methods = JSON.parse(await files.read('/world/state/program/methods.json'));
+const schemas = JSON.parse(await files.read('/world/state/program/entities.json'));
+const reads = (t) => Object.fromEntries((methods[t] || []).map((m) => [m.name, !!m.reads]));
+const reread = await gateway.kg.query({ live: true, params: JSON.stringify({ keys: [ID] }),
+  cypher: 'UNWIND $keys AS k MATCH (n:LagoCustomer {externalId: k}) WITH k, collect(n) AS found RETURN k AS key, found[0..2] AS ns' });
+const { c } = (await gateway.kg.query({ cypher: 'MATCH (c:LagoCustomer {externalId: $x}) RETURN c', params: JSON.stringify({ x: ID }) })).rows[0];
+await c.refresh();
+return { identity: schemas.LagoCustomer && schemas.LagoCustomer.identity, found: reread.rows[0] ? reread.rows[0].ns.length : 0,
+  apiCalls: reread.cost ? reread.cost.apiCalls : null, refreshed: c.externalId,
+  reads: { LagoCustomer: reads('LagoCustomer'), LagoInvoice: reads('LagoInvoice'), LagoSubscription: reads('LagoSubscription') } };
+""".replace("ID", json.dumps(os.environ["PROBE_ID"]))
+sid, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "realm-lago-verify", "version": "1"}}})
+post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+_, out = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code_mode", "arguments": {"script": script}}}, sid)
+text = ""
+for line in out.splitlines():
+    if line.startswith("data:"):
+        d = json.loads(line[5:])
+        text += "".join(c.get("text") or "" for c in d.get("result", {}).get("content", [])) + (str(d["error"]) if "error" in d else "")
+# The door may put an orientation block before the result: the result is the first line opening an object.
+i = text.find("\n{"); body = text[i + 1:] if i >= 0 else text[text.find("{"):]
+body = body[:body.find("\n[Data notes")] if "\n[Data notes" in body else body
+try: print(json.dumps(json.loads(body, strict=False)))
+except ValueError: print(json.dumps({"error": text[:300]}))
+PY
+)
+  mval() { printf '%s' "$M" | python3 -c 'import json,sys; d=json.load(sys.stdin); v=eval(sys.argv[1], {"d": d}); print(v)' "$1" 2>/dev/null || echo "unreadable: $(printf '%s' "$M" | head -c 200)"; }
+  check "a customer's identity" "externalId" "$(mval 'd["identity"]')"
+  check "a live re-read by identity finds the one customer" "1" "$(mval 'd["found"]')"
+  at_most "a live re-read by identity" 1 "$(mval 'd["apiCalls"]')"
+  check "refresh() reads the tracked customer again" "$PROBE_ID" "$(mval 'd["refreshed"]')"
+  for m in LagoCustomer.standing LagoCustomer.exposure LagoCustomer.renewals LagoInvoice.collection LagoSubscription.annualValue LagoSubscription.renewals; do
+    check "$m is declared read-only" "True" "$(mval "d['reads']['${m%%.*}']['${m#*.}']")"
+  done
+  for m in LagoCustomer.subscribe LagoInvoice.writeOff; do
+    check "$m writes, and is not declared read-only" "False" "$(mval "d['reads']['${m%%.*}'].get('${m#*.}')")"
+  done
+else
+  echo "  SKIP the code door: unset SKIP_CODE_MODE to check the methods' declarations and a re-read's cost"
 fi
 
 echo "== L1: the traversal, by the VOCABULARY's labels, reconciles =="

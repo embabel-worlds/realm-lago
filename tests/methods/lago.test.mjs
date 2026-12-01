@@ -123,3 +123,19 @@ test("the compiled tier's commands are carried over with the same Lago calls", a
   await assert.rejects(() => instance(LagoInvoice, { id: "i2", number: "N", paymentStatus: "succeeded" }, g).writeOff(), /is paid/);
   assert.equal(g.sent.length, 2);
 });
+
+/*
+ * What the host's describer reads: a method carrying `@Reads()` is dispatched with writes refused and
+ * leaves a tracked entity current; one without it may write, and its entity is read again after it.
+ * So every method that only reads must carry it, and a command that writes must never.
+ */
+test("the methods that only read are declared so, and the commands that write are not", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = ["handlers.ts", "commands.ts"].map((f) => readFileSync(new URL(`../../wasm/${f}`, import.meta.url), "utf8")).join("\n");
+  const declared = (name) => new RegExp(`@Reads\\(\\)\\s*\\n\\s*async ${name}\\(`, "g");
+  const all = (name) => new RegExp(`async ${name}\\(`, "g");
+  for (const name of ["standing", "exposure", "renewals", "collection", "annualValue"]) {
+    assert.equal((source.match(declared(name)) ?? []).length, (source.match(all(name)) ?? []).length, `${name} is declared @Reads() wherever it is defined`);
+  }
+  for (const name of ["subscribe", "writeOff"]) assert.equal((source.match(declared(name)) ?? []).length, 0, `${name} writes`);
+});

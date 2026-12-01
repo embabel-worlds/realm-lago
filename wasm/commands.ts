@@ -41,7 +41,11 @@ interface Neighbor {
 const lago = (gateway: unknown) => (gateway as { lago: Record<string, (args: unknown) => Promise<any>> }).lago;
 const kg = (gateway: unknown) => (gateway as { kg: { neighbors(args: unknown): Promise<Neighbor[]> } }).kg;
 
-/** Graph navigation, as every compiled-tier type inherited it. */
+/*
+ * Graph navigation, as every compiled-tier type inherited it. neighbors() only reads, but it is not
+ * declared `@Reads()`: the host's bundler removes that decorator from wasm/handlers.ts alone, so in
+ * this file it would reach the guest as syntax it cannot run and fail the realm's build.
+ */
 class Navigable extends Entity {
   declare id: string;
 
