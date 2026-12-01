@@ -11,13 +11,16 @@ Every per-customer billing question is a method on a `LagoCustomer`. Do two thin
 
 ```js
 const rows = (await gateway.kg.query({
-  cypher: "MATCH (b:LagoBooks {scope:'all'})-[:HAS_CUSTOMER]->(c:LagoCustomer) WHERE toLower(c.name) CONTAINS toLower($n) RETURN c LIMIT 5",
-  params: { n: "bluth" },
+  cypher: "MATCH (s:LagoCustomerSearch {term: $n})-[:FINDS]->(c:LagoCustomer) WHERE c.name = $n OR c.externalId = $n RETURN c",
+  params: { n: "Bluth Company" },
 })).rows;
 const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 ```
 
-- More than one row: pick the exact name, or say which you mean. No rows: the customer is not in billing — that is the answer.
+- The name is matched **exactly**. A name that differs by a legal suffix, a prefix or a code ("Bluth", "Bluth Company Ltd") is a **different customer**: never call its methods, or report its figures, as the one asked about.
+- No rows: no customer has that exact name, and that is the answer. Say so; mention a near match separately if you looked for one.
+- Only part of the name known: `view_run` `LagoFindCustomer` with `{ name }` lists candidates (names and external ids, no figures, `exactName` marking an exact match). Ask about one by its exact name or id.
+- More than one row: customers can share a name; say which (by `externalId`) you mean.
 - By id: `WHERE c.externalId = 'cus_Bluth00000017'`.
 
 ## 2. Call its methods
@@ -38,3 +41,5 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 - Money stays **per currency**; never add across currencies.
 - Overdue is Lago's own flag; ARR annualizes through the plan's interval, never by assuming monthly.
 - For questions across many customers (top debtors, totals for the whole book), use the realm's views (`view_run`); the methods are per customer.
+- What a customer is subscribed to (plan names, statuses, renewals): the `LagoCustomerSubscriptions` view. A subscription's `product` is what its invoices print, not the plan.
+- "Issued in" a period is the business's day, `businessIssuedOn`; `issuedOn` is the day Lago recorded it.
