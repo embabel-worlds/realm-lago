@@ -346,8 +346,9 @@ rm -f "$NEARF"
 
 echo "== Ld: the business's issue, due and paid days, read from the metadata with Lago's as fallback =="
 # Truth: every finalized invoice from Lago, its `dates` metadata parsed here, independently of the
-# realm's compute. The window is a calendar month by the business's day that holds both a migrated
-# invoice and one Lago raised itself, where the book has one, so the fallback is inside the figure.
+# realm's compute. The window is a day, else a calendar month, by the business's day that holds both
+# a migrated invoice and one Lago raised itself, where the book has one, so the fallback is inside
+# the figure. The mixed customer has invoices on both clocks too; Lb reads it again.
 BDF=$(mktemp)
 LAGO="$LAGO" python3 - "$PROBE_ID" "$BDF" <<'PY'
 import json, os, sys, collections, urllib.request
@@ -366,23 +367,29 @@ def own(i, part):
     return None
 inv = list(every("/invoices?status=finalized", "invoices"))
 issued = {i["lago_id"]: own(i, "issued") or i["issuing_date"] for i in inv}
-months = collections.defaultdict(lambda: [0, 0])
-for i in inv: months[issued[i["lago_id"]][:7]][0 if own(i, "issued") else 1] += 1
-fits = sorted(m for m, (a, b) in months.items() if a + b <= 500)
-both = [m for m in fits if all(months[m])]
-month = (both or fits)[-1]
 import calendar
-y, mo = map(int, month.split("-"))
-frm, to = f"{month}-01", f"{month}-{calendar.monthrange(y, mo)[1]:02d}"
-mine = sorted(f"{i['number']}:{issued[i['lago_id']]}" for i in inv if i["customer"]["external_id"] == probe)
+def spans(width):
+    n = collections.defaultdict(lambda: [0, 0])
+    for i in inv: n[issued[i["lago_id"]][:width]][0 if own(i, "issued") else 1] += 1
+    return {k: v for k, v in n.items() if sum(v) <= 500}
+days, months = spans(10), spans(7)
+both = sorted(k for k, v in days.items() if all(v)) or sorted(k for k, v in months.items() if all(v))
+span = both[-1] if both else sorted(months)[-1]
+if len(span) == 10: frm = to = span
+else:
+    y, mo = map(int, span.split("-")); frm, to = f"{span}-01", f"{span}-{calendar.monthrange(y, mo)[1]:02d}"
+kinds = collections.defaultdict(set)
+for i in inv: kinds[i["customer"]["external_id"]].add(bool(own(i, "issued")))
+mixed = min((c for c, k in kinds.items() if len(k) == 2), default=probe)
+mine = sorted(f"{i['number']}:{issued[i['lago_id']]}" for i in inv if i["customer"]["external_id"] == mixed)
 json.dump({"differ": sum(issued[i["lago_id"]] != i["issuing_date"] for i in inv),
            "paid": sum(own(i, "paid") is not None for i in inv),
            "from": frm, "to": to, "inWindow": sum(frm <= issued[i["lago_id"]] <= to for i in inv),
-           "mixed": "both clocks" if both else "one clock", "probeDays": ",".join(mine)}, open(out, "w"))
+           "mixed": "both clocks" if both else "one clock", "mixedId": mixed, "mixedDays": ",".join(mine)}, open(out, "w"))
 PY
 bt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$BDF" "$1"; }
-FROM=$(bt from) TO=$(bt to)
-echo "  window $FROM..$TO by the business's day ($(bt mixed)): $(bt inWindow) invoices; $(bt differ) whose own day is not Lago's; $(bt paid) with a paid day"
+FROM=$(bt from) TO=$(bt to) MIXED_ID=$(bt mixedId)
+echo "  window $FROM..$TO by the business's day ($(bt mixed)): $(bt inWindow) invoices; $(bt differ) whose own day is not Lago's; $(bt paid) with a paid day; customer $MIXED_ID on both clocks"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn <> i.issuedOn RETURN count(i) AS n")
 check "invoices whose business issue day is not Lago's" "$(bt differ)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessPaidOn IS NOT NULL RETURN count(i) AS n")
@@ -391,8 +398,8 @@ R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessI
 check "invoices issued in the window, by the business's day" "$(bt inWindow)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
 V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"limit\":100000}")
 check "view: invoices issued in the window, by the business's day" "$(bt inWindow)" "$(vans "$V" 'print(len(d["data"]))')"
-V=$(view LagoCustomerInvoices "$(jargs customer "$PROBE_ID")")
-check "view: one customer's invoices carry the business's issue day" "$(bt probeDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
+V=$(view LagoCustomerInvoices "$(jargs customer "$MIXED_ID")")
+check "view: one customer's invoices carry the business's issue day, on both clocks" "$(bt mixedDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
 rm -f "$BDF"
 
 echo "== Ls: one customer's subscriptions, and names on subscription rows =="
@@ -425,9 +432,10 @@ check "view: subscriptions by status name their customer and plan" "$(st activeN
 rm -f "$SBF"
 
 echo "== Lb: the subscription an invoice bills =="
-# Truth: Lago's single-invoice read, for each of the probe customer's invoices.
+# Truth: Lago's single-invoice read, for each invoice of the customer Ld found billed on both
+# clocks: its subscription invoices bill a subscription and its one-off invoices bill none.
 LBF=$(mktemp)
-LAGO="$LAGO" python3 - "$PROBE_ID" "$LBF" <<'PY'
+LAGO="$LAGO" python3 - "$MIXED_ID" "$LBF" <<'PY'
 import json, os, sys, urllib.request
 probe, out = sys.argv[1], sys.argv[2]
 def get(path):
@@ -439,7 +447,7 @@ for i in inv:
     links += [f"{i['number']}:{s['external_id']}" for s in subs] or [f"{i['number']}:None"]
 json.dump({"links": ",".join(sorted(links))}, open(out, "w"))
 PY
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.customerExternalId = '$PROBE_ID' OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription) RETURN i.number AS invoice, s.externalId AS subscription")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.customerExternalId = '$MIXED_ID' OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription) RETURN i.number AS invoice, s.externalId AS subscription")
 check "one customer's invoices reach the subscriptions they bill" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["links"])' "$LBF")" "$(kans "$R" 'print(",".join(sorted("%s:%s" % (r["invoice"], r["subscription"]) for r in d["rows"])))')"
 rm -f "$LBF"
 
