@@ -42,12 +42,16 @@ definition of "the same account", and a realm that kept a copy of it would drift
   `LagoInvoice`, and `LagoInvoiceMetadata` (an invoice's key/values, brought with it).
 - `producers/` — the listings as doors, a search, customers by domain, and subscriptions /
   invoices by customer. Each says which of Lago's filters it sends and which it does not, and why.
-- `views/` — `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
+- `views/` — `LagoFindCustomer` (a name or fragment to candidate names and external ids, no
+  figures), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
   id), `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`,
   `LagoRecurringRevenue` (annualized through each plan's interval), `LagoSubscriptionsByStatus`,
   `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve
   globally across realms. Views return money in **major units**, per currency. A customer
-  parameter matches the name **exactly**; `customerMatch: contains` is the opt-in for a fragment.
+  parameter matches the name **exactly**, always: a name that differs by a legal suffix, a prefix
+  or a code is a different customer, and no rows for the exact name is the answer. A fragment goes
+  to `LagoFindCustomer`, which returns who the candidates are and nothing they owe, so no single
+  call reports a near-named customer's figures. `customerMatch` is accepted and ignored.
 - `tests/verify.sh` — ground truth from Lago itself; then what a narrow question costs (one
   customer, one day, one plan: each must reach Lago as a narrow request, read from the appliance's
   call count and, with `LAGO_CONTAINER` set, from Lago's own request log); then the traversal by

@@ -1,6 +1,7 @@
 name: lago
 description: >-
-  Lago, the open source billing system, through its OWN API — never the database. A customer
+  Lago, the open source billing system, through its OWN API — never the database; a customer is
+  named exactly, and a near name is a different customer. A customer
   is a BillingCustomer, a subscription a BillingSubscription and an invoice a BillingInvoice
   of the business vocabulary (realm-business-vocabulary, installed first), so a question asked
   about billing is answered here without naming Lago. A Lago customer also keys the

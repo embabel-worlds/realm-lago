@@ -7,8 +7,13 @@
 # Money leaves here in MAJOR units of the row's `currency`: Lago speaks cents, and the views are
 # where that is put right. Every invoice row carries `sourceUrl`, which opens the invoice in Lago.
 #
-# PARAMS. A name matches EXACTLY unless the caller opts into `customerMatch: contains`. Optional
-# filters are written `($p = '' OR x.prop = $p)`: the engine reads a spliced parameter as a
+# PARAMS. A customer name matches EXACTLY, always, on every view that returns a figure. A name that
+# differs by a legal suffix ('Ltd', 'Inc'), a prefix or a code is a different customer, and the
+# figures of a near-named one reported as the asked one's are a wrong answer that reads as a right
+# one. So a fragment never reaches a figure: LagoFindCustomer turns it into candidate names and
+# external ids, with no amounts, and the caller then asks about one of them by its exact name or id.
+# `customerMatch` is still accepted, so a caller that sends it is not refused, and has no effect.
+# Optional filters are written `($p = '' OR x.prop = $p)`: the engine reads a spliced parameter as a
 # constant, so an empty one drops the filter and a set one is the plain predicate, which is sent to
 # Lago wherever a rule covers it (producers/lago.yml says which).
 #
@@ -17,7 +22,8 @@
 
 - name: LagoUnpaidInvoices
   description: >-
-    Unpaid invoices (pending or failed) across the whole book, largest first. Payment pending, or
+    Unpaid invoices (pending or failed) across the whole book, largest first; a customer is matched
+    by exact name or id only. Payment pending, or
     tried and FAILED. THE answer for "who owes us money", "unpaid invoices", "failed payments" (paymentStatus =
     failed) and "unpaid invoices in GBP / issued in a window". For ONE customer use
     LagoCustomerInvoices, which reads only theirs. NOT about RETRIES or ATTEMPTS — "failed" is not
@@ -31,11 +37,11 @@
     customer:
       type: string
       default: ""
-      description: "Only this customer: their exact name, or their exact external id. Empty = every customer. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
+      description: "Only this customer: their exact name, or their exact external id. Empty = every customer. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
     customerMatch:
       type: string
       default: "exact"
-      description: "How `customer` matches the name: exact (the default) or contains (case-insensitive substring — opt in only when the caller gave a fragment)."
+      description: "Accepted and ignored: `customer` always matches exactly, because a near name is a different customer. To find a customer from a fragment, run LagoFindCustomer and pass the exact name or external id it returns."
     currency:
       type: string
       default: ""
@@ -59,9 +65,7 @@
       AND ($currency = '' OR i.currency = $currency)
       AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
       AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
-      AND ($customer = ''
-           OR i.customerName = $customer OR i.customerExternalId = $customer
-           OR ($customerMatch = 'contains' AND toLower(i.customerName) CONTAINS toLower($customer)))
+      AND ($customer = '' OR i.customerName = $customer OR i.customerExternalId = $customer)
     RETURN i.number AS invoice, i.customerName AS customer, i.customerExternalId AS customerExternalId,
            i.customerUrl AS customerUrl, i.paymentStatus AS paymentStatus, i.overdue AS overdue,
            i.amountDue AS amountDue, i.currency AS currency,
@@ -69,23 +73,51 @@
     ORDER BY amountDue DESC
     LIMIT $limit
 
+# A fragment of a name becomes candidates, never figures. Lago's search is a substring match over
+# names, external id and email, so it finds near-named customers by construction; the view returns
+# who they are and nothing they owe or pay, so no single call can answer a figure for the wrong one.
+- name: LagoFindCustomer
+  description: >-
+    Find billing customers from a name or a fragment of one: candidate names and external ids ONLY,
+    no amounts. THE first step when only part of a customer's name is known, or when a view asked
+    by exact name returned nothing. exactName says which candidate is named exactly as asked. A
+    candidate whose name differs by a legal suffix, prefix or code is a DIFFERENT customer: report it
+    as a near match, never as the one asked about, and never its figures as theirs. One call.
+  outputLabel: FoundCustomerRow
+  params:
+    name:
+      type: string
+      required: true
+      description: "A customer's name, a fragment of it, an external id or an email. Matched as a case-insensitive substring of name, legal name, external id and email."
+    limit:
+      type: int
+      default: 50
+      description: "Maximum candidates."
+  cypher: |
+    MATCH (s:LagoCustomerSearch {term: $name})-[:FINDS]->(c:BillingCustomer)
+    RETURN c.name AS customer, c.externalId AS customerExternalId, c.legalName AS legalName,
+           c.url AS website, c.email AS email, c.name = $name OR c.externalId = $name AS exactName
+    ORDER BY exactName DESC, customer, customerExternalId
+    LIMIT $limit
+
 - name: LagoCustomerInvoices
   description: >-
     One customer's invoices, by exact name or external id, newest first. Two source calls
     whatever the size of the book. THE answer for "what does <customer> owe",
-    "show <customer>'s invoices", "<customer>'s last invoice", "has <customer> paid". paymentStatus
-    'unpaid' means pending or failed. Several customers can share a name: the customer columns say
-    which. issuedOn is Lago's issue date.
+    "show <customer>'s invoices", "<customer>'s last invoice", "has <customer> paid". The name
+    is matched EXACTLY: a near name is a different customer, and no rows for this name is the
+    answer. paymentStatus 'unpaid' means pending or failed. Several customers can share a name: the
+    customer columns say which. issuedOn is Lago's issue date.
   outputLabel: CustomerInvoiceRow
   params:
     customer:
       type: string
       required: true
-      description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required."
+      description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only."
     customerMatch:
       type: string
       default: "exact"
-      description: "How `customer` matches the name: exact (the default) or contains (case-insensitive substring over the name — opt in only for a fragment, and expect several customers)."
+      description: "Accepted and ignored: `customer` always matches exactly, because a near name is a different customer. To find a customer from a fragment, run LagoFindCustomer and pass the exact name or external id it returns."
     paymentStatus:
       type: string
       default: ""
@@ -107,7 +139,6 @@
   cypher: |
     MATCH (s:LagoCustomerSearch {term: $customer})-[:FINDS]->(c:BillingCustomer)
     WHERE c.name = $customer OR c.externalId = $customer
-       OR ($customerMatch = 'contains' AND toLower(c.name) CONTAINS toLower($customer))
     MATCH (c)-[:HAS_INVOICE]->(i:BillingInvoice)
     WHERE ($paymentStatus = ''
            OR i.paymentStatus = $paymentStatus

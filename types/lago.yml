@@ -62,8 +62,9 @@
   description: >-
     A search of Lago's customers by a term; one node per term, never stored. Pin the term and FINDS
     returns every customer whose name, legal name, external id or email CONTAINS it, case ignored:
-    a superset, so filter on c.name or c.externalId for the one meant. One call, where a name over
-    the book reads every customer.
+    a superset, so filter on c.name = or c.externalId = for the one meant. A near name ('Acme' for
+    'Acme Ltd') is a DIFFERENT customer, never the one asked about. One call, where a name over the
+    book reads every customer.
   properties:
     term:
       identity: true
@@ -92,7 +93,7 @@
   properties:
     id: { identity: true, description: "Lago's own id for the customer (lago_id). Never empty." }
     externalId: "The id the BUSINESS gave this customer; its key in Lago, carried by invoices and subscriptions as customerExternalId. Exact: `c.externalId = '…'` is one call."
-    name: "The name invoices are made out to, as typed into Lago. Not unique: two customers can share a name."
+    name: "The name invoices are made out to, as typed into Lago. Compare it exactly: a name differing by a legal suffix, prefix or code is a different customer, and no customer with the exact name means none. Not unique: two customers can share a name."
     legalName: "The registered company name, when someone entered one; empty otherwise."
     customerType: "company or individual; empty when nobody set it, which is most customers."
     # Not a joinKey: Lago lets this one field hold several addresses, comma-separated, so it is not a key.
