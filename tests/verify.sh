@@ -330,12 +330,15 @@ check "view: a candidate row carries no figure" "customer,customerExternalId,ema
 V=$(view LagoFindCustomer "$(jargs name "$PROBE_NAME")")
 check "view: the exact name is the one candidate marked exact" "$PROBE_ID" "$(vans "$V" 'print(",".join(r["customerExternalId"] for r in d["data"] if r["exactName"]))')"
 if [ "$(nt exact)" = 0 ]; then
-  # Asked by a name no customer has, a figure view answers nothing, even when the caller asks for a
-  # fragment match: the probe's invoices must not come back under a name that is not theirs.
+  # Asked by a name no customer has, a figure view answers nothing: the probe's invoices must not
+  # come back under a name that is not theirs. A caller still asking for a fragment match is refused
+  # by the engine (the views no longer declare customerMatch) and gets no figures either.
+  V=$(view LagoCustomerInvoices "$(jargs customer "$NEAR")")
+  check "view: one customer's invoices, by a near name" "0" "$(vans "$V" 'print(len(d["data"]))')"
+  V=$(view LagoUnpaidInvoices "$(jargs customer "$NEAR" limit 100000)")
+  check "view: unpaid invoices, by a near name" "0" "$(vans "$V" 'print(len(d["data"]))')"
   V=$(view LagoCustomerInvoices "$(jargs customer "$NEAR" customerMatch contains)")
-  check "view: one customer's invoices, by a near name, contains asked" "0" "$(vans "$V" 'print(len(d["data"]))')"
-  V=$(view LagoUnpaidInvoices "$(jargs customer "$NEAR" customerMatch contains limit 100000)")
-  check "view: unpaid invoices, by a near name, contains asked" "0" "$(vans "$V" 'print(len(d["data"]))')"
+  check "view: a fragment match asked of a figure view returns no figures" "0" "$(printf '%s' "$V" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read(), strict=False); print(len(d.get("data") or []))')"
 else
   echo "  SKIP a near name some customer has exactly: '$NEAR' is a real customer's name here"
 fi

@@ -53,7 +53,8 @@ definition of "the same account", and a realm that kept a copy of it would drift
   parameter matches the name **exactly**, always: a name that differs by a legal suffix, a prefix
   or a code is a different customer, and no rows for the exact name is the answer. A fragment goes
   to `LagoFindCustomer`, which returns who the candidates are and nothing they owe, so no single
-  call reports a near-named customer's figures. `customerMatch` is accepted and ignored.
+  call reports a near-named customer's figures. The `customerMatch` parameter is gone; an argument
+  for it is refused by the engine, which names the parameters the view does take.
 - `tests/verify.sh` — ground truth from Lago itself; then what a narrow question costs (one
   customer, one day, one plan: each must reach Lago as a narrow request, read from the appliance's
   call count and, with `LAGO_CONTAINER` set, from Lago's own request log); then the traversal by
