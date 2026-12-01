@@ -209,13 +209,18 @@ def post(body, sid=None):
     return r.headers.get("Mcp-Session-Id"), r.read().decode()
 script = """
 const methods = JSON.parse(await files.read('/world/state/program/methods.json'));
-const schemas = JSON.parse(await files.read('/world/state/program/entities.json'));
+/* The world's type schemas: one file per type where the host writes them so (types/<Label>.json), else the
+   single entities.json. Either answers the same question: what LagoCustomer's identity is. */
+const identityOf = async (t) => {
+  try { return JSON.parse(await files.read('/world/state/program/types/' + t + '.json')).entity.identity; }
+  catch (e) { const all = JSON.parse(await files.read('/world/state/program/entities.json')); return all[t] && all[t].identity; }
+};
 const reads = (t) => Object.fromEntries((methods[t] || []).map((m) => [m.name, !!m.reads]));
 const reread = await gateway.kg.query({ live: true, params: JSON.stringify({ keys: [ID] }),
   cypher: 'UNWIND $keys AS k MATCH (n:LagoCustomer {externalId: k}) WITH k, collect(n) AS found RETURN k AS key, found[0..2] AS ns' });
 const { c } = (await gateway.kg.query({ cypher: 'MATCH (c:LagoCustomer {externalId: $x}) RETURN c', params: JSON.stringify({ x: ID }) })).rows[0];
 await c.refresh();
-return { identity: schemas.LagoCustomer && schemas.LagoCustomer.identity, found: reread.rows[0] ? reread.rows[0].ns.length : 0,
+return { identity: await identityOf('LagoCustomer'), found: reread.rows[0] ? reread.rows[0].ns.length : 0,
   apiCalls: reread.cost ? reread.cost.apiCalls : null, refreshed: c.externalId,
   reads: { LagoCustomer: reads('LagoCustomer'), LagoInvoice: reads('LagoInvoice'), LagoSubscription: reads('LagoSubscription') } };
 """.replace("ID", json.dumps(os.environ["PROBE_ID"]))
