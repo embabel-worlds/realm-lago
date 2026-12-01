@@ -87,6 +87,9 @@ probe = sorted((c for c in customers if names[c["name"]] == 1
                 and any(i["payment_status"] != "succeeded" for i in mine[c["external_id"]])),
                key=lambda c: (-len(mine[c["external_id"]]), c["external_id"]))[0]
 probe_invoices = mine[probe["external_id"]]
+# A second customer, read only by its identity: nothing else in the battery reads it before, so its
+# read is cold and the call count is the request's.
+other = min(c["external_id"] for c in customers if c["external_id"] != probe["external_id"])
 probe_owed = collections.Counter()
 for i in probe_invoices:
     if i["payment_status"] != "succeeded": probe_owed[i["currency"]] += i["total_due_amount_cents"]
@@ -105,7 +108,7 @@ json.dump({
     "dueCents": sum(i["total_due_amount_cents"] for i in unpaid),
     "unpaidGBP": sum(i["currency"] == "GBP" for i in unpaid),
     "top": top[0], "topCents": top[1], "plans": len(plans), "topPlan": f"{top_plan}:{top_plan_n}",
-    "probeId": probe["external_id"], "probeName": probe["name"], "probeInvoices": len(probe_invoices),
+    "probeId": probe["external_id"], "probeName": probe["name"], "otherId": other, "probeInvoices": len(probe_invoices),
     "probeOwed": ",".join(f"{c}:{v}" for c, v in sorted(probe_owed.items())),
     "day": day, "dayInvoices": per_day[day], "planCode": plan_code, "planSubs": plan_n,
     "annual": ",".join(f"{c}:{v}" for c, v in sorted(annual.items())),
@@ -120,6 +123,16 @@ echo "  probe customer $PROBE_ID ($PROBE_NAME): $PROBE_INVOICES invoices, owes $
 
 echo "== Lc: a narrow question is sent to Lago narrowed (run before anything sweeps the books) =="
 T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# A customer found by its IDENTITY alone, which is how a tracked entity is read again (refresh, a
+# save's version check, the read after a write): externalId is the identity, and a pin on it takes
+# LagoCustomerId's door, Lago's single-customer endpoint. One call, never the book.
+OTHER_ID=$(t otherId)
+R=$(kg "UNWIND ['$OTHER_ID'] AS k MATCH (n:LagoCustomer {externalId: k}) WITH k, collect(n) AS found RETURN size(found) AS n")
+check "one customer by its identity, as a re-read asks it" "1" "$(echo "$R" | n)"
+at_most "one customer by its identity, as a re-read asks it" 1 "$(calls "$R")"
+R=$(kg "MATCH (c:LagoCustomer {externalId: '$PROBE_ID'}) RETURN c.name AS n")
+check "one customer by its identity, pinned" "$PROBE_NAME" "$(echo "$R" | n)"
+at_most "one customer by its identity, pinned" 1 "$(calls "$R")"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer) WHERE c.externalId = '$PROBE_ID' RETURN c.name AS n")
 check "one customer by external id" "$PROBE_NAME" "$(echo "$R" | n)"
 at_most "one customer by external id" 1 "$(calls "$R")"

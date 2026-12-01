@@ -20,9 +20,13 @@
 # Nothing here lowercases or strips anything. The spine's normalization is the one definition
 # of "the same account", and a realm that kept its own copy would drift from it.
 #
-# IDENTITY. `id` is Lago's own id (lago_id) on every type. What the BUSINESS calls a customer or a
-# subscription is `externalId`, and that is the key every other listing filters on — so a customer
-# is addressed by `externalId` (one call), never by walking the book.
+# IDENTITY. `id` is Lago's own id (lago_id) on every type but one. What the BUSINESS calls a customer
+# or a subscription is `externalId`, and that is the key every other listing filters on — so a
+# customer is addressed by `externalId` (one call), never by walking the book. A CUSTOMER's identity
+# is therefore `externalId`: it is the only key Lago fetches a single customer by
+# (GET /customers/{external_id}; a lago_id there is a 404), so a customer found again by its identity
+# is one call through LagoCustomerId, where an identity of `id` could only be found by reading every
+# customer. Lago keeps external_id unique per organization and requires it on every customer.
 #
 # MONEY. Lago speaks integer CENTS (minor units: 10000 is 100.00) and the vocabulary major units, so
 # the producers COMPUTE `amount` (and an invoice's `amountPaid`, `amountDue`) in major units beside
@@ -80,6 +84,18 @@
         WHERE i.paymentStatus <> 'succeeded'
         RETURN c.name AS customer, i.currency AS currency, count(i) AS unpaidInvoices, sum(i.amountDue) AS owed
 
+- name: LagoCustomerId
+  visibility: internal
+  userAnchor: false
+  description: >-
+    The door onto one Lago customer by its external id, never stored. It exists so a customer can be
+    found by its identity alone, `MATCH (c:LagoCustomer {externalId: k})`, wherever the id comes
+    from: the engine writes this door, pinned to the id, by itself, and it costs one call.
+  properties:
+    externalId:
+      identity: true
+      description: "The business's id for one customer, as LagoCustomer.externalId. Identity."
+
 - name: LagoCustomer
   visibility: internal
   userAnchor: false
@@ -90,8 +106,8 @@
     externalId: one call; by name: LagoCustomerSearch. Billed in one currency. customerSince:
     Lago's record date, not their start.
   properties:
-    id: { identity: true, description: "Lago's own id for the customer (lago_id). Never empty." }
-    externalId: "The id the BUSINESS gave this customer; its key in Lago, carried by invoices and subscriptions as customerExternalId. Exact: `c.externalId = '…'` is one call."
+    id: "Lago's own id for the customer (lago_id). Never empty; not the identity, since Lago fetches no single customer by it."
+    externalId: { identity: true, description: "The id the BUSINESS gave this customer, and its identity: its key in Lago, carried by invoices and subscriptions as customerExternalId. Exact: `c.externalId = '…'` is one call." }
     name: "The name invoices are made out to, as typed into Lago. Not unique: two customers can share a name."
     legalName: "The registered company name, when someone entered one; empty otherwise."
     customerType: "company or individual; empty when nobody set it, which is most customers."
@@ -113,6 +129,12 @@
     - { anchorLabel: LagoBooks, relationship: HAS_CUSTOMER, keyField: scope,
         recordKeyField: scopeKey, producer: lagoCustomersAll, maxFanoutTotal: 50000,
         description: "Every customer on the books. A filter on externalId is sent to Lago (one call); a count is Lago's own total (one call)." }
+    # The identity door. Its key is the door's identity and every record carries it as externalId
+    # (materializedKeyField), so a pin on externalId alone is answered through it, one call per key,
+    # in place of the books' door — which is what a re-read by identity sends.
+    - { anchorLabel: LagoCustomerId, relationship: IDENTIFIES, keyField: externalId,
+        recordKeyField: externalId, materializedKeyField: externalId, producer: lagoCustomerByExternalId,
+        description: "The one customer with this external id, through Lago's single-customer endpoint." }
     - { anchorLabel: LagoCustomerSearch, relationship: FINDS, keyField: term,
         recordKeyField: term, producer: lagoCustomersBySearch, maxFanoutTotal: 5000,
         description: "Customers whose name, legal name, external id or email contains the term, case ignored — a search, so filter on name or externalId for an exact match. One call per term." }

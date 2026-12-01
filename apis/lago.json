@@ -77,6 +77,38 @@
     }
    }
   },
+  "/customers/{external_id}": {
+   "get": {
+    "operationId": "lagoCustomerGet",
+    "summary": "One customer by its external id",
+    "parameters": [
+     {
+      "name": "external_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The business's id for the customer (external_id): the only key Lago looks a single customer up by. Lago's own id (lago_id) is not accepted here and answers 404."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "customer is the record.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No customer has that external id."
+     }
+    }
+   }
+  },
   "/invoices": {
    "get": {
     "operationId": "lagoInvoicesList",

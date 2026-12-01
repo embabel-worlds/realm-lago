@@ -69,6 +69,7 @@ every Lago release accepts.
 | Question | Sent to Lago | Calls |
 |---|---|---|
 | one customer by external id | `customers?external_id=` | 1 |
+| one customer by its identity alone (`MATCH (c:LagoCustomer {externalId: …})`, how a tracked customer is read again) | `customers/{external_id}` | 1 |
 | one customer by name (`LagoCustomerSearch`, `LagoCustomerInvoices`) | `customers?search_term=`, then `invoices?external_customer_id=` | 2 |
 | one customer's invoices, subscriptions | `external_customer_id=` | 1 each |
 | invoices by payment status, currency, type, overdue, lost dispute, amount range | `payment_status=`, `currency=`, `invoice_type=`, `payment_overdue=`, `payment_dispute_lost=true`, `amount_from=`/`amount_to=` | one page per 200 matching |

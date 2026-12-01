@@ -78,6 +78,35 @@
   # A customer's name, email or terms change rarely, and a new customer is worth seeing within minutes.
   cache: { kind: ttl, seconds: 600, negativeTtlSeconds: 600 }
 
+# ONE customer by its external id — the customer's identity — through Lago's single-customer
+# endpoint: one call, whatever the size of the book. This is the door a read pinned on externalId
+# takes by itself (LagoCustomerId's IDENTIFIES join), so finding a customer again by its identity,
+# as an entity being refreshed is, never walks the book. Lago looks a customer up by external_id
+# only; lago_id answers 404 here, which is why externalId and not id is LagoCustomer's identity.
+- name: lagoCustomerByExternalId
+  kind: api
+  operation: lagoCustomerGet
+  records: "$.customer"
+  # `keyArgs`, not `keyArg`: the id is a PATH parameter, sent as a scalar, one call per key.
+  keyArgs: [external_id]
+  pushdown: []
+  project:
+    id: lago_id
+    externalId: external_id
+    name: name
+    legalName: legal_name
+    customerType: customer_type
+    email: email
+    url: url
+    currency: currency
+    country: country
+    timezone: applicable_timezone
+    netPaymentTerm: net_payment_term
+    customerSince: created_at
+    slug: slug
+  # The same window as the books' door; a 404 (no such customer) is remembered as long.
+  cache: { kind: ttl, seconds: 600, negativeTtlSeconds: 600 }
+
 # Customers FOUND BY A SEARCH TERM: what LagoCustomerSearch's FINDS edge reads. One call per term,
 # a superset by construction (substring, case-insensitive, over name, legal/first/last name,
 # external id and email); a query states what it means by filtering on `c.name` or `c.externalId`
