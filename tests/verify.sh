@@ -316,6 +316,35 @@ V=$(view LagoCustomerInvoices "$(jargs customer "$PROBE_ID")")
 check "view: one customer's invoices carry the business's issue day" "$(bt probeDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
 rm -f "$BDF"
 
+echo "== Ls: one customer's subscriptions, and names on subscription rows =="
+# Truth from Lago: the probe customer's subscriptions in every status, each plan's name from the
+# plans list, and every customer's name for the rows of one status.
+SBF=$(mktemp)
+LAGO="$LAGO" python3 - "$PROBE_ID" "$SBF" <<'PY'
+import json, os, sys, urllib.request
+probe, out = sys.argv[1], sys.argv[2]
+def every(path, name):
+    page = 1
+    while page:
+        req = urllib.request.Request(f"{os.environ['LAGO']}/api/v1{path}&per_page=200&page={page}", headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})
+        d = json.load(urllib.request.urlopen(req)); yield from d[name]; page = d["meta"].get("next_page")
+ALL = "status[]=active&status[]=pending&status[]=canceled&status[]=terminated&status[]=incomplete"
+plans = {p["code"]: p["name"] for p in every("/plans?", "plans")}
+names = {c["external_id"]: c["name"] for c in every("/customers?", "customers")}
+mine = list(every(f"/subscriptions?external_customer_id={probe}&{ALL}", "subscriptions"))
+active = list(every("/subscriptions?", "subscriptions"))
+json.dump({"mine": ",".join(sorted(f"{s['external_id']}:{plans.get(s['plan_code'])}:{s['status']}" for s in mine)),
+           "activeNamed": ",".join(sorted({f"{s['external_id']}:{names.get(s['external_customer_id'])}:{plans.get(s['plan_code'])}" for s in active}))},
+          open(out, "w"))
+PY
+st() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$SBF" "$1"; }
+V=$(view LagoCustomerSubscriptions "$(jargs customer "$PROBE_NAME")")
+check "view: one customer's subscriptions, every status, with the plan's name" "$(st mine)" "$(vans "$V" 'print(",".join(sorted("%s:%s:%s" % (r["subscription"], r["plan"], r["status"]) for r in d["data"])))')"
+V=$(view LagoSubscriptionsByStatus '{"status":"active","limit":100000}')
+# Compared as one digest, not printed: the book's rows are thousands long.
+check "view: subscriptions by status name their customer and plan" "$(st activeNamed | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted({"%s:%s:%s" % (r["subscription"], r["customer"], r["plan"]) for r in d["data"]})))' | shasum | cut -c1-12)"
+rm -f "$SBF"
+
 if [ -z "$SKIP_ACCOUNT_JOIN" ]; then
   echo "== L3: an account the CRM knows reaches what billing knows =="
   # Accounts exist once a CRM realm's customers have been read; read them. The spine is whole only

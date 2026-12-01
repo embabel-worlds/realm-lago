@@ -157,12 +157,14 @@
         WHERE c.status IN ['open', 'pending']
         RETURN a.name AS account, currency, unpaidInvoices, owed, count(c) AS openCases
     # STEERING — a customer known by the business's id is one call; never sweep the book for it.
+    # The plan's NAME is on the plan, through ON_PLAN; `product` is the subscription's own label.
     - q: "show customer C-1042 and its subscriptions"
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)
         WHERE c.externalId = 'C-1042'
-        OPTIONAL MATCH (c)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)
-        RETURN c.name AS customer, c.currency AS currency, collect(s.product) AS subscriptions
+        OPTIONAL MATCH (c)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan)
+        RETURN c.name AS customer, c.currency AS currency, collect(p.name) AS plans,
+               collect(s.product) AS subscriptions
 
 - name: LagoSubscription
   visibility: internal
@@ -177,7 +179,7 @@
     id: { identity: true, description: "Lago's own id for the subscription (lago_id)." }
     externalId: "The id the business gave this subscription; exact, and one call to look up."
     customerExternalId: "The customer it belongs to, by the business's id (LagoCustomer.externalId)."
-    product: "What the subscription is called on its invoices (Lago's subscription name), e.g. 'Business · 38 seats'. Falls back to the plan's name when none was given."
+    product: "What the subscription is called on its invoices (Lago's subscription name), e.g. 'Business · 38 seats'. NOT the plan: the plan's name is ON_PLAN → name, and the two differ whenever a subscription was given its own name. Falls back to the plan's name when none was given."
     planCode: "The plan's code, not its name: ON_PLAN reaches the plan, its name and its interval. Exact; `s.planCode = '…'` is sent to Lago."
     nextPlanCode: "The plan it is scheduled to move to at the end of this period (a downgrade waits for the period to end); empty when no change is scheduled."
     status: >-

@@ -45,7 +45,9 @@ definition of "the same account", and a realm that kept a copy of it would drift
 - `views/` — `LagoFindCustomer` (a name or fragment to candidate names and external ids, no
   figures), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
   id), `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`,
-  `LagoRecurringRevenue` (annualized through each plan's interval), `LagoSubscriptionsByStatus`,
+  `LagoRecurringRevenue` (annualized through each plan's interval), `LagoCustomerSubscriptions`
+  (one customer's subscriptions in every status, with each plan's name), `LagoSubscriptionsByStatus`
+  (with customer and plan names),
   `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve
   globally across realms. Views return money in **major units**, per currency. A customer
   parameter matches the name **exactly**, always: a name that differs by a legal suffix, a prefix
