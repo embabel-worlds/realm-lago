@@ -294,6 +294,54 @@ check "view: every customer row carries a name" "0" "$(echo "$V" | python3 -c 'i
 V=$(view LagoSubscriptionsByStatus '{"status":"active","limit":100000}')
 check "view: subscriptions by status, active" "$SUBS" "$(rows "$V")"
 
+echo "== Ln: a near name is a different customer, and a fragment finds candidates, never figures =="
+# The battery's own readers, so this block reads the same whichever helpers the file above defines.
+# A refusal prints REFUSED, which no check expects.
+vans() { printf '%s' "$1" | python3 -c "import json,sys
+d = json.loads(sys.stdin.read(), strict=False)
+if d.get('error') or not isinstance(d.get('data'), list): print('REFUSED: ' + str(d.get('error') or d)[:160]); sys.exit(0)
+$2"; }
+kans() { printf '%s' "$1" | python3 -c "import json,sys
+d = json.loads(sys.stdin.read(), strict=False)
+if d.get('error') or not isinstance(d.get('rows'), list): print('REFUSED: ' + str(d.get('error') or d)[:160]); sys.exit(0)
+$2"; }
+jargs() { python3 -c 'import json,sys; a=sys.argv[1:]; print(json.dumps(dict(zip(a[::2], [int(v) if v.isdigit() else v for v in a[1::2]]))))' "$@"; }
+# The near name: the probe's name without its last word, which Lago's search still finds the probe by.
+# Its truth is Lago's own search: who it finds, and how many of them carry that name exactly.
+NEARF=$(mktemp)
+LAGO="$LAGO" python3 - "$PROBE_NAME" "$NEARF" <<'PY'
+import json, os, sys, urllib.parse, urllib.request
+name, out = sys.argv[1], sys.argv[2]
+near = name.rsplit(" ", 1)[0] if " " in name else name[: max(3, len(name) - 2)]
+found, page = [], 1
+while page:
+    q = urllib.parse.urlencode({"search_term": near, "per_page": 200, "page": page})
+    req = urllib.request.Request(os.environ["LAGO"] + "/api/v1/customers?" + q, headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})
+    d = json.load(urllib.request.urlopen(req)); found += d["customers"]; page = d["meta"].get("next_page")
+json.dump({"near": near, "found": len(found), "exact": sum(c["name"] == near for c in found)}, open(out, "w"))
+PY
+nt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$NEARF" "$1"; }
+NEAR=$(nt near)
+echo "  near name '$NEAR' (from '$PROBE_NAME'): Lago's search finds $(nt found), $(nt exact) named exactly that"
+V=$(view LagoFindCustomer "$(jargs name "$NEAR" limit 100000)")
+check "view: candidates for a fragment are Lago's search" "$(nt found)" "$(vans "$V" 'print(len(d["data"]))')"
+check "view: candidates named exactly the fragment" "$(nt exact)" "$(vans "$V" 'print(sum(1 for r in d["data"] if r["exactName"]))')"
+check "view: the customer the fragment came from is a candidate" "True" "$(vans "$V" "print(any(r['customerExternalId'] == '$PROBE_ID' for r in d['data']))")"
+check "view: a candidate row carries no figure" "customer,customerExternalId,email,exactName,legalName,website" "$(vans "$V" 'print(",".join(sorted(set().union(*[r.keys() for r in d["data"]]))))')"
+V=$(view LagoFindCustomer "$(jargs name "$PROBE_NAME")")
+check "view: the exact name is the one candidate marked exact" "$PROBE_ID" "$(vans "$V" 'print(",".join(r["customerExternalId"] for r in d["data"] if r["exactName"]))')"
+if [ "$(nt exact)" = 0 ]; then
+  # Asked by a name no customer has, a figure view answers nothing, even when the caller asks for a
+  # fragment match: the probe's invoices must not come back under a name that is not theirs.
+  V=$(view LagoCustomerInvoices "$(jargs customer "$NEAR" customerMatch contains)")
+  check "view: one customer's invoices, by a near name, contains asked" "0" "$(vans "$V" 'print(len(d["data"]))')"
+  V=$(view LagoUnpaidInvoices "$(jargs customer "$NEAR" customerMatch contains limit 100000)")
+  check "view: unpaid invoices, by a near name, contains asked" "0" "$(vans "$V" 'print(len(d["data"]))')"
+else
+  echo "  SKIP a near name some customer has exactly: '$NEAR' is a real customer's name here"
+fi
+rm -f "$NEARF"
+
 if [ -z "$SKIP_ACCOUNT_JOIN" ]; then
   echo "== L3: an account the CRM knows reaches what billing knows =="
   # Accounts exist once a CRM realm's customers have been read; read them.
