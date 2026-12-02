@@ -49,11 +49,7 @@ definition of "the same account", and a realm that kept a copy of it would drift
   (one customer's subscriptions in every status, with each plan's name, and as of a day the period
   it is in and the day it renews: the next period start, by the anniversary rule), `LagoSubscriptionsByStatus`
   (with customer and plan names),
-  `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. The views windowed on the business's
-  days (`LagoUnpaidInvoices`, `LagoInvoicesIssued`, `LagoPaymentStatusCounts`) read the invoice
-  book through `HAS_INVOICE_COPY`: one read of the whole book kept ten minutes and shared, since
-  Lago cannot filter on those days; Lago's own `issuedOn` is still sent to Lago through
-  `HAS_INVOICE`. All prefixed: view names resolve
+  `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve
   globally across realms. Views return money in **major units**, per currency. A customer
   parameter matches the name **exactly**, always: a name that differs by a legal suffix, a prefix
   or a code is a different customer, and no rows for the exact name is the answer. A fragment goes

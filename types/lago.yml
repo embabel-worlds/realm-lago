@@ -352,23 +352,6 @@
         disputeLost (= true), issuedOn (bare-date >=, <=, =) and amountCents (>=, <=).
       brings:
         - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
-    # The same book, read whole and kept ten minutes (producers/lago.yml, lagoInvoicesBook): the door
-    # for windows on the business's days, which Lago cannot filter. Nothing is sent to Lago but the
-    # read itself, so every question in the window shares one walk of the book.
-    - anchorLabel: LagoBooks
-      relationship: HAS_INVOICE_COPY
-      keyField: scope
-      recordKeyField: scopeKey
-      producer: lagoInvoicesBook
-      maxFanoutTotal: 50000
-      description: >-
-        Every finalized invoice on the books, as Lago held them at most ten minutes ago: one read
-        of the whole book, shared by every query in that window. THE door for a window on the
-        business's days (businessIssuedOn, businessDueOn), which Lago cannot filter. Every filter
-        is applied here, none is sent; for figures that must be current to the second, or a window
-        on Lago's own issuedOn, use HAS_INVOICE.
-      brings:
-        - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
     - anchorLabel: LagoCustomer
       relationship: HAS_INVOICE
       keyField: externalId
