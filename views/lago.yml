@@ -25,7 +25,9 @@
 # DATES. "Issued" means the business's issue day, businessIssuedOn: a migrated invoice's own day from
 # its metadata, else Lago's. The `issuedOn` and `dueOn` COLUMNS carry the business's days, and
 # `issuedInLago` Lago's. A window on the business's day cannot be sent to Lago (Lago's issuing_date
-# for a migrated invoice is the day it was loaded), so a window reads the book and filters it.
+# for a migrated invoice is the day it was loaded), so a window reads the book and filters it — the
+# book through HAS_INVOICE_COPY, read whole once per ten minutes and shared, so concurrent windows
+# do not each walk Lago's two dozen pages. The views that read it say how fresh it is.
 
 - name: LagoUnpaidInvoices
   description: >-
@@ -35,13 +37,14 @@
     failed) and "unpaid invoices in GBP / issued in a window". For ONE customer use
     LagoCustomerInvoices, which reads only theirs. NOT about RETRIES or ATTEMPTS — "failed" is not
     "retried". NOT for a question that also mentions support cases, deals or the CRM.
+    Read from the book as Lago held it at most ten minutes ago (one read shared by every question in that time), so a payment marked in Lago in the last ten minutes may not show yet.
   synonyms: [receivable, bill, debtor]
   outputLabel: UnpaidInvoiceRow
   params:
     paymentStatus:
       type: string
       default: ""
-      description: "Only this payment status: pending or failed (sent to Lago). Empty = both. Any other value matches nothing."
+      description: "Only this payment status: pending or failed. Empty = both. Any other value matches nothing."
     customer:
       type: string
       default: ""
@@ -49,7 +52,7 @@
     currency:
       type: string
       default: ""
-      description: "Only invoices in this ISO 4217 currency, e.g. GBP (sent to Lago). Empty = every currency."
+      description: "Only invoices in this ISO 4217 currency, e.g. GBP. Empty = every currency."
     issuedFrom:
       type: string
       default: ""
@@ -63,7 +66,7 @@
       default: 100
       description: "Maximum invoices."
   cypher: |
-    MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
+    MATCH (b:LagoBooks)-[:HAS_INVOICE_COPY]->(i:BillingInvoice)
     WHERE i.paymentStatus <> 'succeeded'
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
@@ -175,7 +178,8 @@
     Invoices issued between two days, inclusive, newest first, by the business's issue day
     (businessIssuedOn: a migrated invoice's own day, else Lago's). THE answer for "invoices issued in
     October", "what did we bill last week", "failed invoices this quarter". Currency, payment status
-    and type are sent to Lago; the window is applied to what comes back. issuedInLago is Lago's day.
+    and type are applied to the shared book, with the window. issuedInLago is Lago's day.
+    Read from the book as Lago held it at most ten minutes ago (one read shared by every question in that time), so a payment marked in Lago in the last ten minutes may not show yet.
   outputLabel: IssuedInvoiceRow
   params:
     issuedFrom:
@@ -189,21 +193,21 @@
     paymentStatus:
       type: string
       default: ""
-      description: "Only this payment status: pending, succeeded or failed (sent to Lago). Empty = all."
+      description: "Only this payment status: pending, succeeded or failed. Empty = all."
     currency:
       type: string
       default: ""
-      description: "Only this ISO 4217 currency (sent to Lago). Empty = all."
+      description: "Only this ISO 4217 currency. Empty = all."
     invoiceType:
       type: string
       default: ""
-      description: "Only this kind: subscription, one_off, add_on, credit, advance_charges or progressive_billing (sent to Lago). Empty = all."
+      description: "Only this kind: subscription, one_off, add_on, credit, advance_charges or progressive_billing. Empty = all."
     limit:
       type: int
       default: 500
       description: "Maximum invoices."
   cypher: |
-    MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
+    MATCH (b:LagoBooks)-[:HAS_INVOICE_COPY]->(i:BillingInvoice)
     WHERE i.businessIssuedOn >= $issuedFrom AND i.businessIssuedOn <= $issuedTo
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
@@ -432,6 +436,7 @@
     issue days, by the business's issue day (businessIssuedOn). THE answer for "how is collection going" and
     the figure to reconcile this realm against Lago with. Totals are never added across currencies:
     one row per status and currency.
+    Read from the book as Lago held it at most ten minutes ago (one read shared by every question in that time), so a payment marked in Lago in the last ten minutes may not show yet.
   synonyms: [receivable]
   outputLabel: PaymentStatusCountRow
   params:
@@ -446,9 +451,9 @@
     currency:
       type: string
       default: ""
-      description: "Only this ISO 4217 currency (sent to Lago). Empty = every currency."
+      description: "Only this ISO 4217 currency. Empty = every currency."
   cypher: |
-    MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
+    MATCH (b:LagoBooks)-[:HAS_INVOICE_COPY]->(i:BillingInvoice)
     WHERE ($issuedFrom = '' OR i.businessIssuedOn >= $issuedFrom)
       AND ($issuedTo = '' OR i.businessIssuedOn <= $issuedTo)
       AND ($currency = '' OR i.currency = $currency)
