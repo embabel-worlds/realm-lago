@@ -137,8 +137,10 @@ print(",".join(f"{k}:{v}" for k, v in sorted(c.items())))')"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.issuedOn = '$DAY' RETURN count(i) AS n")
 check "invoices Lago issued on $DAY" "$DAY_INVOICES" "$(n "$R")"
 at_most "invoices Lago issued on one day" 1 "$(calls "$R")"
-# LagoInvoicesIssued's window is the business's issue day, which Lago cannot filter on: it is
-# reconciled in Ld below, and Lago's own day stays a one-call traversal, checked above.
+# The view's window is Lago's issue day too, sent to Lago: one day is one filtered request.
+V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$DAY\",\"issuedTo\":\"$DAY\",\"limit\":100000}")
+check "view: invoices issued on $DAY" "$DAY_INVOICES" "$(rows "$V")"
+at_most "view: invoices issued on one day, sent to Lago" 1 "$(vcalls "$V")"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.planCode = '$PLAN_CODE' RETURN count(s) AS n")
 check "active subscriptions on plan $PLAN_CODE" "$PLAN_SUBS" "$(n "$R")"
 at_most "a count on one plan is Lago's own total" 1 "$(calls "$R")"
@@ -268,14 +270,14 @@ else
 fi
 rm -f "$NEARF"
 
-echo "== Ld: the business's issue, due and paid days, read from the metadata with Lago's as fallback =="
-# Truth: every finalized invoice from Lago, its `dates` metadata parsed here, independently of the
-# realm's compute. The window is a day, else a calendar month, by the business's day that holds both
-# a migrated invoice and one Lago raised itself, where the book has one, so the fallback is inside
-# the figure. The mixed customer has invoices on both clocks too; Lb reads it again.
+echo "== Ld: invoice windows are on Lago's own issue day, sent to Lago; the metadata's days are information =="
+# Truth: every finalized invoice from Lago. The window is the calendar month of Lago's issuing_date
+# with the most invoices that still fits a few pages (<= 600), so a pushed window is visibly fewer
+# calls than the book. The view must answer exactly Lago's count for it, in about its own pages;
+# the metadata's days (businessIssuedOn, businessPaidOn) are checked as plain properties.
 BDF=$(mktemp)
 LAGO="$LAGO" python3 - "$PROBE_ID" "$BDF" <<'PY'
-import json, os, sys, collections, urllib.request
+import json, os, sys, collections, calendar, urllib.request
 probe, out = sys.argv[1], sys.argv[2]
 def every(path, name):
     page = 1
@@ -290,40 +292,42 @@ def own(i, part):
                 if k == part and len(v) >= 10: return v[:10]
     return None
 inv = list(every("/invoices?status=finalized", "invoices"))
-issued = {i["lago_id"]: own(i, "issued") or i["issuing_date"] for i in inv}
-import calendar
-def spans(width):
-    n = collections.defaultdict(lambda: [0, 0])
-    for i in inv: n[issued[i["lago_id"]][:width]][0 if own(i, "issued") else 1] += 1
-    return {k: v for k, v in n.items() if sum(v) <= 500}
-days, months = spans(10), spans(7)
-both = sorted(k for k, v in days.items() if all(v)) or sorted(k for k, v in months.items() if all(v))
-span = both[-1] if both else sorted(months)[-1]
-if len(span) == 10: frm = to = span
-else:
-    y, mo = map(int, span.split("-")); frm, to = f"{span}-01", f"{span}-{calendar.monthrange(y, mo)[1]:02d}"
+months = collections.Counter(i["issuing_date"][:7] for i in inv)
+m = sorted(((k, n) for k, n in months.items() if n <= 600), key=lambda kv: (-kv[1], kv[0]))[0][0]
+y, mo = map(int, m.split("-")); frm, to = f"{m}-01", f"{m}-{calendar.monthrange(y, mo)[1]:02d}"
+win = [i for i in inv if frm <= i["issuing_date"] <= to]
+unpaid = [i for i in win if i["payment_status"] != "succeeded"]
+mine = sorted(f"{i['number']}:{i['issuing_date']}" for i in inv if i["customer"]["external_id"] == probe)
+# A customer with invoices both imported (metadata dates) and raised by Lago itself, for Lb.
 kinds = collections.defaultdict(set)
 for i in inv: kinds[i["customer"]["external_id"]].add(bool(own(i, "issued")))
 mixed = min((c for c, k in kinds.items() if len(k) == 2), default=probe)
-mine = sorted(f"{i['number']}:{issued[i['lago_id']]}" for i in inv if i["customer"]["external_id"] == mixed)
-json.dump({"differ": sum(issued[i["lago_id"]] != i["issuing_date"] for i in inv),
+json.dump({"mixedId": mixed, "differ": sum((own(i, "issued") or i["issuing_date"]) != i["issuing_date"] for i in inv),
            "paid": sum(own(i, "paid") is not None for i in inv),
-           "from": frm, "to": to, "inWindow": sum(frm <= issued[i["lago_id"]] <= to for i in inv),
-           "mixed": "both clocks" if both else "one clock", "mixedId": mixed, "mixedDays": ",".join(mine)}, open(out, "w"))
+           "from": frm, "to": to, "inWindow": len(win), "unpaidInWindow": len(unpaid),
+           "pages": (len(win) + 199) // 200, "bookPages": (len(inv) + 199) // 200, "probeDays": ",".join(mine)}, open(out, "w"))
 PY
 bt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$BDF" "$1"; }
 FROM=$(bt from) TO=$(bt to) MIXED_ID=$(bt mixedId)
-echo "  window $FROM..$TO by the business's day ($(bt mixed)): $(bt inWindow) invoices; $(bt differ) whose own day is not Lago's; $(bt paid) with a paid day; customer $MIXED_ID on both clocks"
+echo "  window $FROM..$TO by Lago's issue day: $(bt inWindow) invoices ($(bt pages) page(s); the book is $(bt bookPages)); $(bt differ) whose metadata day is not Lago's; $(bt paid) with a paid day in metadata"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn <> i.issuedOn RETURN count(i) AS n")
-check "invoices whose business issue day is not Lago's" "$(bt differ)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+check "invoices whose metadata issue day is not Lago's (information)" "$(bt differ)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessPaidOn IS NOT NULL RETURN count(i) AS n")
-check "invoices with a business paid day" "$(bt paid)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn >= '$FROM' AND i.businessIssuedOn <= '$TO' RETURN count(i) AS n")
-check "invoices issued in the window, by the business's day" "$(bt inWindow)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+check "invoices with a paid day in metadata (information)" "$(bt paid)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
+# A window costs its own pages plus one: never the book. The ceiling is the window's pages + 2.
+CEIL=$(( $(bt pages) + 2 ))
 V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"limit\":100000}")
-check "view: invoices issued in the window, by the business's day" "$(bt inWindow)" "$(vans "$V" 'print(len(d["data"]))')"
-V=$(view LagoCustomerInvoices "$(jargs customer "$MIXED_ID")")
-check "view: one customer's invoices carry the business's issue day, on both clocks" "$(bt mixedDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
+check "view: invoices Lago issued in the window" "$(bt inWindow)" "$(vans "$V" 'print(len(d["data"]))')"
+check "view: the window's issuedOn column is Lago's day" "True" "$(vans "$V" "print(all('$FROM' <= r['issuedOn'] <= '$TO' for r in d['data']))")"
+at_most "view: invoices issued in the window, sent to Lago" "$CEIL" "$(vcalls "$V")"
+V=$(view LagoUnpaidInvoices "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"limit\":100000}")
+check "view: unpaid invoices Lago issued in the window" "$(bt unpaidInWindow)" "$(vans "$V" 'print(len(d["data"]))')"
+at_most "view: unpaid invoices in the window, sent to Lago" "$CEIL" "$(vcalls "$V")"
+V=$(view LagoPaymentStatusCounts "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\"}")
+check "view: payment status counts over the window" "$(bt inWindow)" "$(vans "$V" 'print(sum(r["invoices"] for r in d["data"]))')"
+at_most "view: payment status counts over the window, sent to Lago" "$CEIL" "$(vcalls "$V")"
+V=$(view LagoCustomerInvoices "$(jargs customer "$PROBE_ID")")
+check "view: one customer's invoices carry Lago's issue day" "$(bt probeDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
 rm -f "$BDF"
 
 echo "== Ls: one customer's subscriptions, and names on subscription rows =="
