@@ -22,8 +22,14 @@ calls.
   semiannual 2, yearly 1, as LagoRecurringRevenue counts them). The method adds what the customer
   owes now. Everything is per currency.
 - `renewals({from, to})` gives when the conversations about money fall: every renewal of the
-  customer's active subscriptions inside a window. The vocabulary's rule is that "its renewals in a
-  span of time are every period end inside it", stepping on the day the subscription bills on.
+  customer's active subscriptions inside a window. A renewal is the day a new billing period
+  STARTS; the end of a period (Lago's periodEndsOn) is the day before it. Periods start on the
+  subscription's anchor every plan interval: its start day for anniversary billing, a day the
+  month lacks being the month's last (anchored on the 31st it renews on the 30th of a 30-day
+  month), the 1st for calendar billing. They are counted from the anchor, not from Lago's
+  current period, so any window is answered. `periods` gives, per subscription, the period
+  `from` falls in and the first renewal after it, the same as LagoCustomerSubscriptions as of
+  that day.
 
 **LagoInvoice**:
 
@@ -38,7 +44,7 @@ calls.
 
 - `annualValue()` gives the subscription's price annualized through its plan's interval, with the
   plan it is on.
-- `renewals({from, to})` gives every period end inside a window.
+- `renewals({from, to})` gives every period start (renewal) inside a window, by the same rule.
 
 Writes are left out, and every method above is declared `@Reads()`: the host runs it with writes
 refused, and a customer, invoice or subscription it is called on is not read again after it. Money is `{ amount, currency }`, and amounts are never added across

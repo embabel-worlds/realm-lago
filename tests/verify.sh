@@ -499,7 +499,7 @@ i = next((i for i in range(1, 40) if short(i)), 1)
 first = addm(i).replace(day=1); last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
 before = first - dt.timedelta(days=1)
 cur = lago(s)
-json.dump({"probe": byid[s["external_customer_id"]]["name"], "probeSub": s["external_id"], "anchorDay": D,
+json.dump({"probe": byid[s["external_customer_id"]]["name"], "probeId": s["external_customer_id"], "probeSub": s["external_id"], "anchorDay": D,
            "today": f"{cur[0]}:{cur[1]}:{cur[2]}",
            "before": str(before), "beforeWant": period(before), "inShort": str(first), "inShortWant": period(first),
            "onShortEnd": str(last), "onShortEndWant": period(last),
@@ -516,6 +516,50 @@ for when in before inShort onShortEnd; do
   V=$(view LagoCustomerSubscriptions "$(jargs customer "$RPROBE" asOf "$D")")
   check "view: as of $D, period and renewal by the anniversary rule" "$(rt ${when}Want)" "$(per "$V")"
 done
+# The same rule through the customer's method, as a code-mode script calls it: renewals({from})
+# gives the period `from` falls in and the renewal after it, today and around the short month.
+if [ -z "${SKIP_CODE_MODE:-}" ]; then
+  RM=$(LRF="$LRF" APPLIANCE="$APPLIANCE" python3 - <<'PY'
+import base64, json, os, urllib.request
+t = json.load(open(os.environ["LRF"]))
+url = os.environ["APPLIANCE"] + os.environ.get("MCP_PATH", "/mcp/chat")
+auth = ("Bearer " + os.environ["TOKEN"]) if os.environ.get("TOKEN") else "Basic " + base64.b64encode(os.environ["AUTH"].encode()).decode()
+H = {"Authorization": auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+def post(body, sid=None):
+    r = urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), dict(H, **({"Mcp-Session-Id": sid} if sid else {}))), timeout=300)
+    return r.headers.get("Mcp-Session-Id"), r.read().decode()
+script = """
+const { c } = (await gateway.kg.query({ cypher: 'MATCH (c:LagoCustomer {externalId: $x}) RETURN c', params: JSON.stringify({ x: ID }) })).rows[0];
+const out = {};
+for (const [k, from] of Object.entries(DAYS)) {
+  const p = (await c.renewals(from ? { from } : {})).periods.find((p) => p.subscription === SUB);
+  out[k] = p ? p.periodStart + ':' + p.periodEnd + ':' + p.renewsOn : 'none';
+}
+return out;
+""".replace("ID", json.dumps(t["probeId"])).replace("SUB", json.dumps(t["probeSub"])).replace(
+    "DAYS", json.dumps({"today": "", "before": t["before"], "inShort": t["inShort"], "onShortEnd": t["onShortEnd"]}))
+sid, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "realm-lago-verify", "version": "1"}}})
+post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+_, out = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code_mode", "arguments": {"script": script}}}, sid)
+text = ""
+for line in out.splitlines():
+    if line.startswith("data:"):
+        d = json.loads(line[5:])
+        text += "".join(c.get("text") or "" for c in d.get("result", {}).get("content", [])) + (str(d["error"]) if "error" in d else "")
+i = text.find("\n{"); body = text[i + 1:] if i >= 0 else text[text.find("{"):]
+body = body[:body.find("\n[Data notes")] if "\n[Data notes" in body else body
+try: print(json.dumps(json.loads(body, strict=False)))
+except ValueError: print(json.dumps({"error": text[:300]}))
+PY
+)
+  rmv() { printf '%s' "$RM" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get(sys.argv[1], "unreadable: " + json.dumps(d)[:200]))' "$1"; }
+  check "method: as of today, renewals() gives Lago's period and the next period's start" "$(rt today)" "$(rmv today)"
+  for when in before inShort onShortEnd; do
+    check "method: as of $(rt $when), renewals() gives the period and renewal by the anniversary rule" "$(rt ${when}Want)" "$(rmv $when)"
+  done
+else
+  echo "  SKIP the code door: unset SKIP_CODE_MODE to check renewals() against the same days"
+fi
 V=$(view LagoRecurringRevenue '{"limit":100000}')
 # Compared as one digest: one entry per customer and currency, thousands long.
 check "view: every customer's next renewal is the earliest next period start Lago reports" "$(rt nextRenewals | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted("%s:%s:%s" % (r["customerExternalId"], r["currency"], r["nextRenewal"]) for r in d["data"])))' | shasum | cut -c1-12)"
