@@ -412,6 +412,12 @@ R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessI
 check "invoices issued in the window, by the business's day" "$(bt inWindow)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
 V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"limit\":100000}")
 check "view: invoices issued in the window, by the business's day" "$(bt inWindow)" "$(vans "$V" 'print(len(d["data"]))')"
+# Every business-dated window reads the same shared copy of the book (HAS_INVOICE_COPY), so a second
+# window with other filters, asked straight after, is answered from that one read with no call.
+V=$(view LagoUnpaidInvoices "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\",\"paymentStatus\":\"failed\",\"limit\":100000}")
+check "view: a second business-dated window, other filters, reads the shared book" "0" "$(vcalls "$V")"
+V=$(view LagoPaymentStatusCounts "{\"issuedFrom\":\"$FROM\",\"issuedTo\":\"$TO\"}")
+check "view: payment status counts over the window reconcile, from the shared book" "$(bt inWindow):0" "$(vans "$V" 'print(sum(r["invoices"] for r in d["data"]))'):$(vcalls "$V")"
 V=$(view LagoCustomerInvoices "$(jargs customer "$MIXED_ID")")
 check "view: one customer's invoices carry the business's issue day, on both clocks" "$(bt mixedDays)" "$(vans "$V" 'print(",".join(sorted(r["invoice"] + ":" + r["issuedOn"] for r in d["data"])))')"
 rm -f "$BDF"

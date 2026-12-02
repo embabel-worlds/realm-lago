@@ -522,6 +522,83 @@
   # it paid, and that is what every unpaid question reads. Two minutes, for an empty answer too.
   cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }
 
+# THE BOOK, READ WHOLE AND SHARED: the invoices a window on the BUSINESS'S days reads. Lago cannot
+# filter on the business's issue or due day (it lives in each invoice's metadata), so every such
+# window reads the whole book (some two dozen pages) and filters it here. Through lagoInvoicesAll
+# each question bought its own walk: a filter it could push (a status, a currency) made its read a
+# different key, and two minutes later even the same key had expired, so concurrent questions
+# walked the book side by side and Lago answered with 5xx under the load. This door declares NO
+# pushdown, so every read of it is one key, read once per ten minutes and shared by every question
+# in that window, concurrent ones included (the engine runs one fetch per key and the others wait
+# on it). The price is freshness: a payment marked in Lago reaches these views up to ten minutes
+# later, which each view that reads the door says. Lago's own day (issuedOn) is still pushed, on
+# lagoInvoicesAll.
+- name: lagoInvoicesBook
+  kind: api
+  operation: lagoInvoicesList
+  records: "$.invoices[*]"
+  keyTemplate: "{key}"
+  echoKeyAs: scopeKey
+  args: { per_page: 200, status: finalized }
+  # Lago's invoice total_count counts by every filter this door sends but one: it is cached under a
+  # key that leaves external_customer_id out, so one customer's 13 invoices arrive beside the book's
+  # 4,638. Checked filter by filter against a walk of the records: payment_status, payment_overdue,
+  # payment_dispute_lost, currency, invoice_type, the issuing dates and the amounts each report their
+  # own count. `totalIgnores` says so, and a request that sends a customer is walked to a short page
+  # as though no total were declared; every other read keeps the total, and with it the walk that
+  # fetches the pages after the first together.
+  paging: { style: page, param: page, size: 200, maxPages: 250, total: meta.total_count, totalIgnores: [external_customer_id] }
+  orderedBy:
+    - { property: issuedOn, descending: true }
+  project:
+    id: lago_id
+    number: number
+    customerExternalId: customer.external_id
+    customerName: customer.name
+    customerUrl: customer.url
+    paymentStatus: payment_status
+    overdue: payment_overdue
+    disputeLostOn: payment_dispute_lost_at
+    amountCents: total_amount_cents
+    amountPaidCents: total_paid_amount_cents
+    amountDueCents: total_due_amount_cents
+    taxAmountCents: taxes_amount_cents
+    currency: currency
+    issuedOn: issuing_date
+    dueOn: payment_due_date
+    netPaymentTerm: net_payment_term
+    createdAt: created_at
+    invoiceType: invoice_type
+    sourceUrl: web_url
+    # No `metadata`: Lago's is a list of key/value maps, which no graph property can hold, so
+    # projecting it stored nothing and warned PROPERTY_NOT_STORED on every read. A duty treats that
+    # warning as doubt about its rows, so the steward's at-risk duties could never reach a verdict.
+    # The entries reach the graph whole as LagoInvoiceMetadata, read from the record by the type.
+  # A succeeded invoice is paid in full and owes nothing. Lago keeps its paid and due totals from
+  # recorded payments, and open-source Lago cannot record one (seed/load_book.py), so an invoice
+  # marked succeeded there still reports its whole amount as due — summed, every paid bill reads as
+  # owed. The status is the fact; these follow it. A pending or failed invoice keeps Lago's figures.
+  compute:
+    amountPaidCents: "CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END"
+    amountDueCents: "CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END"
+    # The vocabulary's own names, in major units: what a view that names no product reads.
+    # amountPaid follows the status for the same reason amountPaidCents does.
+    amount: "toFloat(r.amountCents) / 100.0"
+    amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
+    amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    disputeLost: "r.disputeLostOn IS NOT NULL"
+    # The business's own dates, where a migrated book left them in the `dates` metadata entry
+    # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
+    # Lago dates are the real ones. Read from the raw `metadata` list, which no projection can hold.
+    # A part that is empty or not a whole day reads as absent, so it falls back rather than
+    # comparing a fragment of text as a date. No paid fallback: Lago records no payment date.
+    businessIssuedOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'issued=' AND size(p) >= 17 | substring(p, 7, 10)])]), r.issuedOn)"
+    businessDueOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'due=' AND size(p) >= 14 | substring(p, 4, 10)])]), r.dueOn)"
+    businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
+  # Ten minutes, and the same key for every read: that is the point of this door.
+  cache: { kind: ttl, seconds: 600, negativeTtlSeconds: 600 }
+
+
 # One customer's invoices, one call (a page of 200; a customer with more walks on). Read whole, so
 # every question about that customer — unpaid, last quarter's, the latest — shares the read; the
 # rules stay declared for the books' door above, which has thousands.
