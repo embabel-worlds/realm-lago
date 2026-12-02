@@ -21,11 +21,6 @@
 #
 # COST. A view over one customer reads that customer (two calls: the search, then their invoices).
 # A view over the books reads the whole book once per cache window unless its filters narrow it.
-#
-# DATES. "Issued" means the business's issue day, businessIssuedOn: a migrated invoice's own day from
-# its metadata, else Lago's. The `issuedOn` and `dueOn` COLUMNS carry the business's days, and
-# `issuedInLago` Lago's. A window on the business's day cannot be sent to Lago (Lago's issuing_date
-# for a migrated invoice is the day it was loaded), so a window reads the book and filters it.
 
 - name: LagoUnpaidInvoices
   description: >-
@@ -53,11 +48,11 @@
     issuedFrom:
       type: string
       default: ""
-      description: "Only invoices issued on or after this day, YYYY-MM-DD, by the business's issue day (businessIssuedOn). Empty = no lower bound."
+      description: "Only invoices Lago issued on or after this day, YYYY-MM-DD (sent to Lago). Lago's issue date, not a migrated book's own. Empty = no lower bound."
     issuedTo:
       type: string
       default: ""
-      description: "Only invoices issued on or before this day, YYYY-MM-DD, inclusive, by the business's issue day. Empty = no upper bound."
+      description: "Only invoices Lago issued on or before this day, YYYY-MM-DD, inclusive (sent to Lago). Empty = no upper bound."
     limit:
       type: int
       default: 100
@@ -67,14 +62,13 @@
     WHERE i.paymentStatus <> 'succeeded'
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
-      AND ($issuedFrom = '' OR i.businessIssuedOn >= $issuedFrom)
-      AND ($issuedTo = '' OR i.businessIssuedOn <= $issuedTo)
+      AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
+      AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
       AND ($customer = '' OR i.customerName = $customer OR i.customerExternalId = $customer)
     RETURN i.number AS invoice, i.customerName AS customer, i.customerExternalId AS customerExternalId,
            i.customerUrl AS customerUrl, i.paymentStatus AS paymentStatus, i.overdue AS overdue,
            i.amountDue AS amountDue, i.currency AS currency,
-           i.businessIssuedOn AS issuedOn, i.businessDueOn AS dueOn, i.issuedOn AS issuedInLago,
-           i.sourceUrl AS sourceUrl
+           i.issuedOn AS issuedOn, i.dueOn AS dueOn, i.sourceUrl AS sourceUrl
     ORDER BY amountDue DESC
     LIMIT $limit
 
@@ -126,8 +120,7 @@
     "show <customer>'s invoices", "<customer>'s last invoice", "has <customer> paid". The name
     is matched EXACTLY: a near name is a different customer, and no rows for this name is the
     answer. paymentStatus 'unpaid' means pending or failed. Several customers can share a name: the
-    customer columns say which. issuedOn and dueOn are the business's days;
-    issuedInLago is Lago's.
+    customer columns say which. issuedOn is Lago's issue date.
   synonyms: [bill, receivable, client]
   outputLabel: CustomerInvoiceRow
   params:
@@ -142,11 +135,11 @@
     issuedFrom:
       type: string
       default: ""
-      description: "Only invoices issued on or after this day, YYYY-MM-DD, by the business's issue day (businessIssuedOn). Empty = no lower bound."
+      description: "Only invoices Lago issued on or after this day, YYYY-MM-DD. Empty = no lower bound."
     issuedTo:
       type: string
       default: ""
-      description: "Only invoices issued on or before this day, YYYY-MM-DD, inclusive, by the business's issue day. Empty = no upper bound."
+      description: "Only invoices Lago issued on or before this day, YYYY-MM-DD, inclusive. Empty = no upper bound."
     limit:
       type: int
       default: 200
@@ -160,28 +153,28 @@
     WHERE ($paymentStatus = ''
            OR i.paymentStatus = $paymentStatus
            OR ($paymentStatus = 'unpaid' AND i.paymentStatus <> 'succeeded'))
-      AND ($issuedFrom = '' OR i.businessIssuedOn >= $issuedFrom)
-      AND ($issuedTo = '' OR i.businessIssuedOn <= $issuedTo)
+      AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
+      AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
     RETURN c.name AS customer, c.externalId AS customerExternalId, i.number AS invoice,
            i.paymentStatus AS paymentStatus, i.overdue AS overdue, i.amount AS amount,
            i.amountDue AS amountDue, i.currency AS currency, i.invoiceType AS invoiceType,
-           i.businessIssuedOn AS issuedOn, i.businessDueOn AS dueOn, i.businessPaidOn AS paidOn,
-           i.issuedOn AS issuedInLago, i.sourceUrl AS sourceUrl
+           i.issuedOn AS issuedOn, i.dueOn AS dueOn, i.sourceUrl AS sourceUrl
     ORDER BY issuedOn DESC, invoice DESC
     LIMIT $limit
 
 - name: LagoInvoicesIssued
   description: >-
-    Invoices issued between two days, inclusive, newest first, by the business's issue day
-    (businessIssuedOn: a migrated invoice's own day, else Lago's). THE answer for "invoices issued in
-    October", "what did we bill last week", "failed invoices this quarter". Currency, payment status
-    and type are sent to Lago; the window is applied to what comes back. issuedInLago is Lago's day.
+    Invoices Lago issued between two days, inclusive, newest first. The window, currency,
+    payment status and type are all sent to Lago, so a month costs that month's pages. THE answer
+    for "invoices issued in October", "what did we bill last week", "failed invoices this quarter".
+    The dates are LAGO'S issue dates; an invoice migrated from another system carries its own in
+    metadata (see LagoInvoiceMetadata).
   outputLabel: IssuedInvoiceRow
   params:
     issuedFrom:
       type: string
       required: true
-      description: "First day of the window, YYYY-MM-DD, by the business's issue day. Required."
+      description: "First day of the window, YYYY-MM-DD. Required."
     issuedTo:
       type: string
       required: true
@@ -204,14 +197,14 @@
       description: "Maximum invoices."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE i.businessIssuedOn >= $issuedFrom AND i.businessIssuedOn <= $issuedTo
+    WHERE i.issuedOn >= $issuedFrom AND i.issuedOn <= $issuedTo
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
       AND ($invoiceType = '' OR i.invoiceType = $invoiceType)
     RETURN i.number AS invoice, i.customerName AS customer, i.customerExternalId AS customerExternalId,
            i.invoiceType AS invoiceType, i.paymentStatus AS paymentStatus, i.amount AS amount,
-           i.amountDue AS amountDue, i.currency AS currency, i.businessIssuedOn AS issuedOn,
-           i.businessDueOn AS dueOn, i.issuedOn AS issuedInLago, i.sourceUrl AS sourceUrl
+           i.amountDue AS amountDue, i.currency AS currency, i.issuedOn AS issuedOn, i.dueOn AS dueOn,
+           i.sourceUrl AS sourceUrl
     ORDER BY issuedOn DESC, invoice DESC
     LIMIT $limit
 
@@ -429,7 +422,7 @@
 - name: LagoPaymentStatusCounts
   description: >-
     Invoice counts and totals per payment status and currency. Optionally within a window of
-    issue days, by the business's issue day (businessIssuedOn). THE answer for "how is collection going" and
+    Lago's issue dates. THE answer for "how is collection going" and
     the figure to reconcile this realm against Lago with. Totals are never added across currencies:
     one row per status and currency.
   synonyms: [receivable]
@@ -438,19 +431,19 @@
     issuedFrom:
       type: string
       default: ""
-      description: "Only invoices issued on or after this day, YYYY-MM-DD, by the business's issue day. Empty = from the start."
+      description: "Only invoices Lago issued on or after this day, YYYY-MM-DD (sent to Lago). Empty = from the start."
     issuedTo:
       type: string
       default: ""
-      description: "Only invoices issued on or before this day, YYYY-MM-DD, inclusive, by the business's issue day. Empty = to date."
+      description: "Only invoices Lago issued on or before this day, YYYY-MM-DD, inclusive (sent to Lago). Empty = to date."
     currency:
       type: string
       default: ""
       description: "Only this ISO 4217 currency (sent to Lago). Empty = every currency."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE ($issuedFrom = '' OR i.businessIssuedOn >= $issuedFrom)
-      AND ($issuedTo = '' OR i.businessIssuedOn <= $issuedTo)
+    WHERE ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
+      AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
       AND ($currency = '' OR i.currency = $currency)
     RETURN i.paymentStatus AS paymentStatus, i.currency AS currency, count(i) AS invoices,
            sum(i.amount) AS totalAmount, sum(i.amountDue) AS amountDue

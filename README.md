@@ -161,9 +161,10 @@ says it is. The book's own issue, due and paid dates travel in each invoice's me
 subscription keeps the business's start as `subscriptionAt`. An invoice Lago generated itself, from
 a subscription's billing period, has real dates and no metadata.
 
-So an invoice carries both clocks as fields: `businessIssuedOn`, `businessDueOn` and
-`businessPaidOn` read the `dates` metadata and fall back to Lago's `issuedOn` and `dueOn` where an
-invoice has none (there is no paid fallback: Lago records no payment date). The views' issue-date
-windows, and their `issuedOn` and `dueOn` columns, are the business's days; `issuedInLago` is
-Lago's. A window on the business's day is applied after the read, since Lago's own filter is on its
-day; a traversal that wants Lago's day filters `issuedOn`, which is still sent to Lago.
+Every invoice window is on Lago's own days, `issuedOn` and `dueOn`, which Lago filters
+(`issuing_date_from` / `issuing_date_to`), so a window reads only its own pages; an imported
+invoice reads as issued on the day it was imported, and that is accepted. The views' `issuedOn` and
+`dueOn` columns are Lago's. `businessIssuedOn`, `businessDueOn` and `businessPaidOn` stay on the
+invoice as information: the dates an imported invoice's own book recorded in its `dates` metadata,
+falling back to Lago's. A filter on them is applied after reading the whole book, so no view
+windows on them.
