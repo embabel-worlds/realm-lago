@@ -17,7 +17,7 @@
 import { Entity, Reads } from "@embabel/realm-types";
 import { LagoCustomerCommands, LagoInvoiceCommands } from "./commands.ts";
 import { history } from "./history.ts";
-import { anchorDay, day, PERIODS_PER_YEAR, periodEndsBetween, window } from "./periods.ts";
+import { day, periodAt, PERIODS_PER_YEAR, renewalsBetween, startDay, window } from "./periods.ts";
 import { CAP, daysBetween, money, num, perCurrency, read, text, uncapped } from "./read.ts";
 import type { Money, Row } from "./read.ts";
 
@@ -35,7 +35,6 @@ interface ActiveSubscription {
   interval: string | null;
   price: Money | null;
   annualized: Money | null;
-  periodEndsOn: string | null;
   endingOn: string | null;
   billingTime: string | null;
   subscriptionAt: string | null;
@@ -60,7 +59,7 @@ async function activeSubscriptions(gateway: unknown, customer: string): Promise<
     `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = $customer
      OPTIONAL MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
      RETURN s.externalId AS externalId, s.product AS product, p.name AS planName, p.interval AS interval,
-            s.amount AS amount, s.currency AS currency, s.periodEndsOn AS periodEndsOn, s.endingOn AS endingOn,
+            s.amount AS amount, s.currency AS currency, s.endingOn AS endingOn,
             s.billingTime AS billingTime, s.subscriptionAt AS subscriptionAt, s.startedOn AS startedOn
      LIMIT ${CAP}`, { customer });
   return uncapped(rows, "this customer's active subscriptions").map((r: Row) => {
@@ -73,7 +72,6 @@ async function activeSubscriptions(gateway: unknown, customer: string): Promise<
       interval: text(r.interval),
       price: amount === null ? null : { amount, currency },
       annualized: annualize(amount, text(r.interval), currency),
-      periodEndsOn: text(r.periodEndsOn),
       endingOn: text(r.endingOn),
       billingTime: text(r.billingTime),
       subscriptionAt: text(r.subscriptionAt),
@@ -162,27 +160,36 @@ export class LagoCustomer extends LagoCustomerCommands {
   }
 
   /**
-   * When this customer's active subscriptions renew inside a window, by the vocabulary's rule:
-   * "its renewals in a span of time are every period end inside it". Each period end from the
-   * current one (periodEndsOn) on, stepping by the plan's interval on the day of the month the
-   * subscription bills on (its start day; the 1st for calendar billing), stopping where it is set
-   * to end (endingOn), with the price per period. from and to are days (YYYY-MM-DD); from is
-   * today's UTC day and to 90 days after it when left out; at most three years.
+   * When this customer's active subscriptions renew inside a window: every day one of them starts a
+   * new billing period, which is the renewal (the end of a period is the day before it, not the
+   * renewal). Periods start on the subscription's anchor every plan interval: its start day for
+   * anniversary billing, a day the month lacks being the month's last (anchored on the 31st it
+   * renews on the 30th of a 30-day month); the 1st for calendar billing. Counted from the anchor,
+   * not from Lago's current period, so a window in the past or the future is answered alike;
+   * stopping where it is set to end (endingOn), with the price per period. from and to are days
+   * (YYYY-MM-DD); from is today's UTC day and to 90 days after it when left out; at most three
+   * years. `periods` gives, per subscription, the period `from` falls in (periodStart, periodEnd)
+   * and the first renewal after it (renewsOn, null where it ends first): for "when do they next
+   * renew as of <day>", pass that day as from.
    */
   @Reads()
   async renewals(args?: { from?: string; to?: string }) {
     const { from, to } = window(args?.from, args?.to, 90);
     const subs = await activeSubscriptions(this.gateway, customerKey(this.externalId));
     const renewals: { renewsOn: string; subscription: string | null; product: string | null; planName: string | null; interval: string | null; price: Money | null }[] = [];
+    const periods: { subscription: string | null; periodStart: string | null; periodEnd: string | null; renewsOn: string | null }[] = [];
     for (const s of subs) {
-      const first = day(s.periodEndsOn);
-      if (!first || !s.interval) continue;
-      for (const renewsOn of periodEndsBetween(first, s.interval, from, to, day(s.endingOn), anchorDay(s.billingTime, s.subscriptionAt, s.startedOn))) {
+      const start = startDay(s.subscriptionAt, s.startedOn);
+      if (!start || !s.interval) continue;
+      const ending = day(s.endingOn);
+      const at = periodAt(start, s.interval, s.billingTime, from);
+      periods.push({ subscription: s.externalId, ...at, renewsOn: ending !== null && at.renewsOn > ending ? null : at.renewsOn });
+      for (const renewsOn of renewalsBetween(start, s.interval, s.billingTime, from, to, ending)) {
         renewals.push({ renewsOn, subscription: s.externalId, product: s.product, planName: s.planName, interval: s.interval, price: s.price });
       }
     }
     renewals.sort((a, b) => a.renewsOn.localeCompare(b.renewsOn) || String(a.subscription).localeCompare(String(b.subscription)));
-    return { window: { from, to }, renewals };
+    return { window: { from, to }, periods, renewals };
   }
 }
 
@@ -263,19 +270,19 @@ export class LagoSubscription extends Entity {
   }
 
   /**
-   * When this subscription renews inside a window: every period end from the current one
-   * (periodEndsOn) on, stepping by its plan's interval on the day of the month it bills on (its
-   * start day; the 1st for calendar billing), stopping where it is set to end (endingOn). from and
-   * to are days (YYYY-MM-DD); from is today's UTC day and to 365 days after it when left out; at
-   * most three years.
+   * When this subscription renews inside a window: every day it starts a new billing period, on
+   * its anchor every plan interval (its start day for anniversary billing, clamped to a shorter
+   * month's last day; the 1st for calendar billing), counted from the anchor, stopping where it is
+   * set to end (endingOn). from and to are days (YYYY-MM-DD); from is today's UTC day and to 365
+   * days after it when left out; at most three years.
    */
   @Reads()
   async renewals(args?: { from?: string; to?: string }) {
     const { from, to } = window(args?.from, args?.to, 365);
-    const first = day(this.periodEndsOn);
-    if (!first) return { window: { from, to }, interval: null, renewals: [] as string[] };
+    const start = startDay(this.subscriptionAt, this.startedOn);
+    if (!start) return { window: { from, to }, interval: null, renewals: [] as string[] };
     const interval = (await this.annualValue()).plan.interval;
     if (!interval) throw new Error(`subscription ${this.externalId}'s plan has no interval`);
-    return { window: { from, to }, interval, renewals: periodEndsBetween(first, interval, from, to, day(this.endingOn), anchorDay(this.billingTime, this.subscriptionAt, this.startedOn)) };
+    return { window: { from, to }, interval, renewals: renewalsBetween(start, interval, this.billingTime, from, to, day(this.endingOn)) };
   }
 }

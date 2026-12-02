@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LagoCustomer, LagoInvoice, LagoSubscription } from "../../wasm/handlers.ts";
-import { nextPeriodEnd, periodEndsBetween } from "../../wasm/periods.ts";
+import { periodAt, renewalsBetween } from "../../wasm/periods.ts";
 import { history } from "../../wasm/history.ts";
 import { instance, shape, stubGateway } from "./gateway.mjs";
 
@@ -16,23 +16,27 @@ function assertOwnReads(g) {
   }
 }
 
-test("a period ends one interval after it starts, less a day, short months held", () => {
-  assert.equal(nextPeriodEnd("2026-01-21", "monthly"), "2026-02-21");
-  assert.equal(nextPeriodEnd("2026-01-30", "monthly", 31), "2026-02-27");
-  assert.equal(nextPeriodEnd("2026-02-27", "monthly", 31), "2026-03-30");
-  assert.equal(nextPeriodEnd("2026-03-30", "monthly", 31), "2026-04-29");
-  assert.equal(nextPeriodEnd("2026-01-31", "monthly", 1), "2026-02-28");
-  assert.equal(nextPeriodEnd("2026-12-31", "yearly"), "2027-12-31");
-  assert.equal(nextPeriodEnd("2026-03-31", "quarterly"), "2026-06-30");
-  assert.equal(nextPeriodEnd("2026-06-07", "weekly"), "2026-06-14");
-  assert.throws(() => nextPeriodEnd("2026-01-01", "fortnightly"), /no period length/);
+test("a period starts on the anchor every interval, a short month's last day standing in", () => {
+  const at = (start, interval, asOf, billing = "anniversary") => Object.values(periodAt(start, interval, billing, asOf)).join(" ");
+  assert.equal(at("2026-01-31", "monthly", "2026-02-15"), "2026-01-31 2026-02-27 2026-02-28");
+  assert.equal(at("2026-01-31", "monthly", "2026-02-28"), "2026-02-28 2026-03-30 2026-03-31");
+  assert.equal(at("2026-01-31", "monthly", "2026-04-15"), "2026-03-31 2026-04-29 2026-04-30");
+  assert.equal(at("2026-01-31", "monthly", "2026-11-22"), "2026-10-31 2026-11-29 2026-11-30");
+  assert.equal(at("2026-01-31", "monthly", "2026-11-30"), "2026-11-30 2026-12-30 2026-12-31");
+  assert.equal(at("2024-02-29", "yearly", "2025-06-01"), "2025-02-28 2026-02-27 2026-02-28");
+  assert.equal(at("2026-01-31", "quarterly", "2026-05-01"), "2026-04-30 2026-07-30 2026-07-31");
+  assert.equal(at("2026-06-03", "weekly", "2026-06-12"), "2026-06-10 2026-06-16 2026-06-17");
+  assert.equal(at("2026-01-15", "monthly", "2026-01-20", "calendar"), "2026-01-15 2026-01-31 2026-02-01");
+  assert.deepEqual(periodAt("2026-06-15", "monthly", "anniversary", "2026-06-01"), { periodStart: null, periodEnd: null, renewsOn: "2026-07-15" });
+  assert.throws(() => periodAt("2026-01-01", "fortnightly", "anniversary", "2026-02-01"), /no period length/);
 });
 
-test("renewals are every period end in the window, stopping where it is set to end", () => {
-  assert.deepEqual(periodEndsBetween("2026-07-21", "monthly", "2026-07-01", "2026-10-31", null), ["2026-07-21", "2026-08-21", "2026-09-21", "2026-10-21"]);
-  assert.deepEqual(periodEndsBetween("2026-07-21", "monthly", "2026-08-01", "2026-10-31", "2026-09-30"), ["2026-08-21", "2026-09-21"]);
-  assert.deepEqual(periodEndsBetween("2026-12-31", "yearly", "2026-01-01", "2026-06-30", null), []);
-  assert.deepEqual(periodEndsBetween("2026-01-30", "monthly", "2026-01-01", "2026-05-31", null, 31), ["2026-01-30", "2026-02-27", "2026-03-30", "2026-04-29", "2026-05-30"]);
+test("renewals are every period start in the window after the start, stopping where it is set to end", () => {
+  assert.deepEqual(renewalsBetween("2025-01-22", "monthly", "anniversary", "2026-07-01", "2026-10-31", null), ["2026-07-22", "2026-08-22", "2026-09-22", "2026-10-22"]);
+  assert.deepEqual(renewalsBetween("2025-01-22", "monthly", "anniversary", "2026-08-01", "2026-10-31", "2026-09-30"), ["2026-08-22", "2026-09-22"]);
+  assert.deepEqual(renewalsBetween("2025-12-31", "yearly", "anniversary", "2026-01-01", "2026-06-30", null), []);
+  assert.deepEqual(renewalsBetween("2026-01-31", "monthly", "anniversary", "2026-01-01", "2026-05-31", null), ["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"]);
+  assert.deepEqual(renewalsBetween("2026-01-31", "monthly", "anniversary", "2026-11-22", "2026-12-31", null), ["2026-11-30", "2026-12-31"]);
 });
 
 test("history parses the book's metadata into dates, attempts, refunds and disputes", () => {
@@ -83,13 +87,17 @@ test("exposure annualizes active subscriptions through the plan's interval, per 
   assertOwnReads(g);
 });
 
-test("renewals are every period end of the active subscriptions in the window", async () => {
+test("renewals are every period start of the active subscriptions in the window", async () => {
   const g = stubGateway([["HAS_SUBSCRIPTION]", { rows: [
-    { externalId: "s1", interval: "monthly", amount: 100, currency: "USD", periodEndsOn: "2026-07-21T23:59:59Z", billingTime: "anniversary", subscriptionAt: "2025-01-22T00:00:00Z" },
-    { externalId: "s2", interval: "yearly", amount: 900, currency: "USD", periodEndsOn: "2026-08-31T23:59:59Z", billingTime: "calendar" },
+    { externalId: "s1", interval: "monthly", amount: 100, currency: "USD", billingTime: "anniversary", subscriptionAt: "2025-01-22T00:00:00Z" },
+    { externalId: "s2", interval: "yearly", amount: 900, currency: "USD", billingTime: "calendar", subscriptionAt: "2024-03-10T00:00:00Z" },
+    { externalId: "s3", interval: "monthly", amount: 50, currency: "USD", billingTime: "anniversary", subscriptionAt: "2026-01-31T00:00:00Z" },
   ] }]]);
   const r = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-07-01", to: "2026-09-30" });
-  assert.deepEqual(r.renewals.map((x) => [x.renewsOn, x.subscription]), [["2026-07-21", "s1"], ["2026-08-21", "s1"], ["2026-08-31", "s2"], ["2026-09-21", "s1"]]);
+  assert.deepEqual(r.renewals.map((x) => [x.renewsOn, x.subscription]), [["2026-07-22", "s1"], ["2026-07-31", "s3"], ["2026-08-22", "s1"], ["2026-08-31", "s3"], ["2026-09-22", "s1"], ["2026-09-30", "s3"]]);
+  assert.deepEqual(r.periods.find((p) => p.subscription === "s3"), { subscription: "s3", periodStart: "2026-06-30", periodEnd: "2026-07-30", renewsOn: "2026-07-31" });
+  const y = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-12-15", to: "2027-01-15" });
+  assert.deepEqual(y.renewals.filter((x) => x.subscription === "s2").map((x) => x.renewsOn), ["2027-01-01"]);
 });
 
 test("collection reads attempts and the business's dates from the invoice's metadata", async () => {
@@ -105,9 +113,9 @@ test("collection reads attempts and the business's dates from the invoice's meta
 
 test("a subscription's annual value and renewals step by its plan's interval", async () => {
   const g = stubGateway([["ON_PLAN", { rows: [{ code: "pro", name: "Pro", interval: "monthly", amount: 99, currency: "USD" }] }]]);
-  const s = instance(LagoSubscription, { externalId: "s1", periodEndsOn: "2026-07-21T23:59:59Z", endingOn: null }, g);
+  const s = instance(LagoSubscription, { externalId: "s1", subscriptionAt: "2025-01-22T00:00:00Z", billingTime: "anniversary", endingOn: null }, g);
   assert.deepEqual((await s.annualValue()).annualValue, { amount: 1188, currency: "USD" });
-  assert.deepEqual((await s.renewals({ from: "2026-07-01", to: "2026-09-30" })).renewals, ["2026-07-21", "2026-08-21", "2026-09-21"]);
+  assert.deepEqual((await s.renewals({ from: "2026-07-01", to: "2026-09-30" })).renewals, ["2026-07-22", "2026-08-22", "2026-09-22"]);
   await assert.rejects(() => s.renewals({ from: "2026-01-01", to: "2030-01-01" }), /at most three years/);
 });
 

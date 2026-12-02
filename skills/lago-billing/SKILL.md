@@ -19,7 +19,7 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 
 - The name is matched **exactly**. A name that differs by a legal suffix, a prefix or a code ("Bluth", "Bluth Company Ltd") is a **different customer**: never call its methods, or report its figures, as the one asked about.
 - No rows: no customer has that exact name, and that is the answer. Say so; mention a near match separately if you looked for one.
-- Only part of the name known: `view_run` `LagoFindCustomer` with `{ name }` lists candidates (names and external ids, no figures, `exactName` marking an exact match). Ask about one by its exact name or id.
+- Only part of the name known: `view_run` `LagoFindCustomer` with `{ name }` lists candidates (names and external ids, no figures): the exact match first, flagged `exactName`, then the nearest names. When an exact record exists, answer for it alone; a near name goes in a separate sentence, never in the figure. Ask about one by its exact name or id.
 - More than one row: customers can share a name; say which (by `externalId`) you mean.
 - By id: `WHERE c.externalId = 'cus_Bluth00000017'`.
 
@@ -29,7 +29,7 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 |---|---|---|
 | "Is X in good standing / in arrears? since when?" | `await c.standing()` | `standing` good or in-arrears, `since`, `arrears` and `outstanding` per currency, overdue invoices, failed collections, `reasons` |
 | "What would we lose if X left? X's ARR? what do they owe?" | `await c.exposure()` | `annualRecurring` per currency, the active subscriptions behind it, `owed` per currency |
-| "When does X renew?" | `await c.renewals({ from, to })` | every renewal date in the window (days `YYYY-MM-DD`; default today + 90 days) with the price |
+| "When does X renew (as of a day)?" | `await c.renewals({ from, to })` | every renewal in the window — the day a new period STARTS (days `YYYY-MM-DD`; default today + 90 days) — with the price; `periods` gives the period `from` falls in and the next renewal after it, so pass the question's own "today" as `from` |
 | "What did collection try on invoice N?" | find `(b:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.number = $n`, then `await i.collection()` | attempts, refunds, disputes, the business's own issue/due/paid dates |
 | "What is invoice N still owed?" | `await i.outstanding()` | `outstanding`, `overdue`, `daysOverdue` |
 | "What is subscription S worth a year?" | `await s.annualValue()` | annualized price with its plan |
@@ -41,5 +41,6 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 - Money stays **per currency**; never add across currencies.
 - Overdue is Lago's own flag; ARR annualizes through the plan's interval, never by assuming monthly.
 - For questions across many customers (top debtors, totals for the whole book), use the realm's views (`view_run`); the methods are per customer.
-- What a customer is subscribed to (plan names, statuses, renewals): the `LagoCustomerSubscriptions` view. A subscription's `product` is what its invoices print, not the plan.
+- What a customer is subscribed to (plan names, statuses, renewals): the `LagoCustomerSubscriptions` view, with `asOf` set to the question's own "today" when it names one. A subscription's `product` is what its invoices print, not the plan.
+- A renewal is the next period's START (`renewsOn`), never a period end: Lago's `periodEndsOn` is the last second before it, at Lago's clock.
 - "Issued in" a period is the business's day, `businessIssuedOn`; `issuedOn` is the day Lago recorded it.
