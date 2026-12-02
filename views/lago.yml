@@ -35,6 +35,7 @@
     failed) and "unpaid invoices in GBP / issued in a window". For ONE customer use
     LagoCustomerInvoices, which reads only theirs. NOT about RETRIES or ATTEMPTS — "failed" is not
     "retried". NOT for a question that also mentions support cases, deals or the CRM.
+  synonyms: [receivable, bill, debtor]
   outputLabel: UnpaidInvoiceRow
   params:
     paymentStatus:
@@ -95,6 +96,8 @@
     suffix, prefix or code is a DIFFERENT customer, so report it as a near match in a separate
     sentence, never as the one asked about, and never its figures as theirs or added to theirs.
     One call.
+  finder: true
+  synonyms: [client, account]
   outputLabel: FoundCustomerRow
   params:
     name:
@@ -125,6 +128,7 @@
     answer. paymentStatus 'unpaid' means pending or failed. Several customers can share a name: the
     customer columns say which. issuedOn and dueOn are the business's days;
     issuedInLago is Lago's.
+  synonyms: [bill, receivable, client]
   outputLabel: CustomerInvoiceRow
   params:
     customer:
@@ -218,6 +222,7 @@
     most" and "who has failed payments". A customer absent from this list owes nothing — that is an
     answer. Billing ONLY: a question that also mentions support cases, deals or the CRM is an
     account-level question and this view would silently drop that half of it.
+  synonyms: [debtor, client]
   outputLabel: CustomerReceivableRow
   params:
     currency:
@@ -249,6 +254,7 @@
     and taxes are not in it. nextRenewal is the earliest day one of their subscriptions starts its
     next period after asOf (default today), by the anniversary rule of LagoCustomerSubscriptions.
     Billing ONLY — not for revenue tied to support cases or deals.
+  synonyms: [mrr, client, account]
   outputLabel: CustomerRecurringRow
   # One path, customers first: their subscriptions ride the swept books by customerExternalId (HAS_SUBSCRIPTION's
   # materializedKeyField) rather than one fetch per customer, refused above 200 (embabel/me#1489), and each
@@ -322,6 +328,7 @@
     what the subscription's invoices print, not the plan. A near name is a different customer, and
     no rows for this name is the answer. A few calls: the search, their subscriptions, and each plan
     (cached an hour).
+  synonyms: [contract, client]
   outputLabel: CustomerSubscriptionRow
   params:
     customer:
@@ -386,6 +393,7 @@
     terminated), "what starts soon" (pending), "canceled before they started" (canceled). The status
     is sent to Lago, so only that status is read. For ONE customer's subscriptions use
     LagoCustomerSubscriptions.
+  synonyms: [contract]
   outputLabel: SubscriptionStatusRow
   params:
     status:
@@ -424,6 +432,7 @@
     issue days, by the business's issue day (businessIssuedOn). THE answer for "how is collection going" and
     the figure to reconcile this realm against Lago with. Totals are never added across currencies:
     one row per status and currency.
+  synonyms: [receivable]
   outputLabel: PaymentStatusCountRow
   params:
     issuedFrom:
@@ -453,6 +462,7 @@
     got the record. THE answer for "who are our billing customers". Reading it also keys
     every one of them to the business vocabulary's CustomerAccount, which is how an account-level
     surface comes to know about a customer only billing has heard of.
+  synonyms: [client]
   outputLabel: LagoCustomerRow
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)
@@ -467,6 +477,7 @@
     name, code, billing interval and base price. THE
     answer for "what plans do customers have", "which plan is most popular", "how many customers
     are on <plan>". Plans nobody is on are listed with zero.
+  synonyms: [tier, pricing, product]
   outputLabel: PlanMixRow
   # The books' plans and subscriptions are both swept, so each subscription finds its plan by code
   # (ON_PLAN's materializedKeyField) instead of one lookup per subscription.
