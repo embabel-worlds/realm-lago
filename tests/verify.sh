@@ -253,6 +253,20 @@ check "view: the customer the fragment came from is a candidate" "True" "$(vans 
 check "view: a candidate row carries no figure" "customer,customerExternalId,email,exactName,legalName,website" "$(vans "$V" 'print(",".join(sorted(set().union(*[r.keys() for r in d["data"]]))))')"
 V=$(view LagoFindCustomer "$(jargs name "$PROBE_NAME")")
 check "view: the exact name is the one candidate marked exact" "$PROBE_ID" "$(vans "$V" 'print(",".join(r["customerExternalId"] for r in d["data"] if r["exactName"]))')"
+check "view: the exact match is the FIRST candidate" "$PROBE_ID:True" "$(vans "$V" 'r=d["data"][0]; print("%s:%s" % (r["customerExternalId"], r["exactName"]))')"
+# The order is closeness, never the alphabet: exact first, then names containing what was asked,
+# nearest (fewest characters added) first. Read off the view's own rows for the near name, whose
+# candidates are the probe and every customer sharing its stem.
+V=$(view LagoFindCustomer "$(jargs name "$NEAR" limit 100000)")
+export NEAR
+check "view: candidates for a fragment are ranked exact first, then nearest name" "ranked" "$(vans "$V" '
+import os
+want = os.environ["NEAR"].lower()
+def key(r):
+    n = (r["customer"] or "").lower()
+    return (not r["exactName"], want not in n, abs(len(n) - len(want)))
+keys = [key(r) for r in d["data"]]
+print("ranked" if keys == sorted(keys) else "NOT RANKED: " + ", ".join(str(r["customer"]) for r in d["data"][:6]))')"
 if [ "$(nt exact)" = 0 ]; then
   # Asked by a name no customer has, a figure view answers nothing: the probe's invoices must not
   # come back under a name that is not theirs. A caller still asking for a fragment match is refused
@@ -354,6 +368,82 @@ V=$(view LagoSubscriptionsByStatus '{"status":"active","limit":100000}')
 # Compared as one digest, not printed: the book's rows are thousands long.
 check "view: subscriptions by status name their customer and plan" "$(st activeNamed | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted({"%s:%s:%s" % (r["subscription"], r["customer"], r["plan"]) for r in d["data"]})))' | shasum | cut -c1-12)"
 rm -f "$SBF"
+
+echo "== Lr: a renewal is the next period START, by the anniversary rule, as of a day =="
+# Truth, two ways. Lago's own current period (asked today, at Lago's clock) for every active
+# subscription: the view's period as of today must BE Lago's, and its renewal the second after
+# Lago's period end. And the anniversary rule, computed here independently, for a subscription
+# anchored on the latest day of the month the book has (the 31st where one exists), as of the days
+# around a month too short for it: the clamp is where a renewal date goes wrong.
+LRF=$(mktemp)
+LAGO="$LAGO" python3 - "$LRF" <<'PY'
+import json, os, sys, calendar, collections, datetime as dt, urllib.request
+out = sys.argv[1]
+def every(path, name):
+    page = 1
+    while page:
+        req = urllib.request.Request(f"{os.environ['LAGO']}/api/v1{path}&per_page=200&page={page}", headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})
+        d = json.load(urllib.request.urlopen(req)); yield from d[name]; page = d["meta"].get("next_page")
+def ts(v): return dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+plans = {p["code"]: p for p in every("/plans?", "plans")}
+customers = list(every("/customers?", "customers"))
+names = collections.Counter(c["name"] for c in customers)
+byid = {c["external_id"]: c for c in customers}
+subs = list(every("/subscriptions?", "subscriptions"))
+def lago(s):  # Lago's current period, as days: its start, its end, and the next period's start
+    end = ts(s["current_billing_period_ending_at"])
+    return ts(s["current_billing_period_started_at"]).date(), end.date(), (end + dt.timedelta(seconds=1)).date()
+# Every customer's earliest renewal per currency, from Lago's own periods.
+nxt = {}
+for s in subs:
+    k = (s["external_customer_id"], s["plan_amount_currency"]); r = str(lago(s)[2])
+    nxt[k] = min(nxt.get(k, r), r)
+# The probe: an anniversary-billed monthly subscription on the latest anchor day, whose customer's
+# name is unique and who has one active subscription, so the view's one active row is it.
+active = collections.Counter(s["external_customer_id"] for s in subs)
+def ok(s):
+    c = byid.get(s["external_customer_id"])
+    return (c is not None and names[c["name"]] == 1 and active[s["external_customer_id"]] == 1
+            and s["billing_time"] == "anniversary" and plans[s["plan_code"]]["interval"] == "monthly")
+s = sorted((s for s in subs if ok(s)), key=lambda s: (-ts(s["subscription_at"]).day, s["external_id"]))[0]
+start = ts(s["subscription_at"]).date(); D = start.day
+def addm(n):  # the n-th monthly period start: the anchor day, or the month's last when it is shorter
+    y, m = divmod(start.month - 1 + n, 12); y += start.year; m += 1
+    return dt.date(y, m, min(D, calendar.monthrange(y, m)[1]))
+def period(asof):
+    starts = [addm(i) for i in range(0, 12 * (asof.year - start.year + 2))]
+    cur = max(d for d in starts if d <= asof); nx = min(d for d in starts if d > asof)
+    return f"{cur}:{nx - dt.timedelta(days=1)}:{nx}"
+# The first month after the start too short for the anchor day (any month when the anchor is the
+# 28th or earlier), asked the day before it begins, on its 1st, and on its last day.
+def short(i):
+    y, m = divmod(start.month - 1 + i, 12); y += start.year; m += 1
+    return calendar.monthrange(y, m)[1] < D
+i = next((i for i in range(1, 40) if short(i)), 1)
+first = addm(i).replace(day=1); last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+before = first - dt.timedelta(days=1)
+cur = lago(s)
+json.dump({"probe": byid[s["external_customer_id"]]["name"], "probeSub": s["external_id"], "anchorDay": D,
+           "today": f"{cur[0]}:{cur[1]}:{cur[2]}",
+           "before": str(before), "beforeWant": period(before), "inShort": str(first), "inShortWant": period(first),
+           "onShortEnd": str(last), "onShortEndWant": period(last),
+           "nextRenewals": ",".join(f"{c}:{k}:{d}" for (c, k), d in sorted(nxt.items()))}, open(out, "w"))
+PY
+rt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$LRF" "$1"; }
+RPROBE=$(rt probe)
+echo "  probe '$RPROBE' (subscription $(rt probeSub), anchored on day $(rt anchorDay)); Lago's current period and next start: $(rt today)"
+per() { vans "$1" 'r=[r for r in d["data"] if r["status"] == "active"][0]; print("%s:%s:%s" % (r["periodStart"], r["periodEnd"], r["renewsOn"]))'; }
+V=$(view LagoCustomerSubscriptions "$(jargs customer "$RPROBE")")
+check "view: as of today, the period is Lago's own and the renewal the next period's start" "$(rt today)" "$(per "$V")"
+for when in before inShort onShortEnd; do
+  D=$(rt $when)
+  V=$(view LagoCustomerSubscriptions "$(jargs customer "$RPROBE" asOf "$D")")
+  check "view: as of $D, period and renewal by the anniversary rule" "$(rt ${when}Want)" "$(per "$V")"
+done
+V=$(view LagoRecurringRevenue '{"limit":100000}')
+# Compared as one digest: one entry per customer and currency, thousands long.
+check "view: every customer's next renewal is the earliest next period start Lago reports" "$(rt nextRenewals | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted("%s:%s:%s" % (r["customerExternalId"], r["currency"], r["nextRenewal"]) for r in d["data"])))' | shasum | cut -c1-12)"
+rm -f "$LRF"
 
 echo "== Lb: the subscription an invoice bills =="
 # Truth: Lago's single-invoice read, for each invoice of the customer Ld found billed on both

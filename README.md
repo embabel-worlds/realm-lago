@@ -43,10 +43,11 @@ definition of "the same account", and a realm that kept a copy of it would drift
 - `producers/` — the listings as doors, a search, customers by domain, and subscriptions /
   invoices by customer. Each says which of Lago's filters it sends and which it does not, and why.
 - `views/` — `LagoFindCustomer` (a name or fragment to candidate names and external ids, no
-  figures), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
+  figures; the exact match first and flagged, then the nearest names), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
   id), `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`,
   `LagoRecurringRevenue` (annualized through each plan's interval), `LagoCustomerSubscriptions`
-  (one customer's subscriptions in every status, with each plan's name), `LagoSubscriptionsByStatus`
+  (one customer's subscriptions in every status, with each plan's name, and as of a day the period
+  it is in and the day it renews: the next period start, by the anniversary rule), `LagoSubscriptionsByStatus`
   (with customer and plan names),
   `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve
   globally across realms. Views return money in **major units**, per currency. A customer

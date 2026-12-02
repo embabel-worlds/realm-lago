@@ -194,8 +194,8 @@
     currency: "ISO 4217 code of the plan's price."
     subscriptionAt: { format: "ISO 8601 timestamp, UTC", description: "The start date the subscription was CREATED with (subscription_at) — the business's date. For a book migrated into Lago this is the real start, earlier than createdAt." }
     startedOn: { format: "ISO 8601 timestamp, UTC", description: "When it actually began billing (started_at); empty while pending." }
-    periodStartedOn: { format: "ISO 8601 timestamp, UTC", description: "When the current billing period began." }
-    periodEndsOn: { format: "ISO 8601 timestamp, UTC", description: "When the current paid period ends — the next renewal. It renews every period, not once: a monthly subscription renews again a month later, so its renewals in a span of time are every period end inside it, not only this one." }
+    periodStartedOn: { format: "ISO 8601 timestamp, UTC", description: "When the current billing period began, by LAGO's clock: Lago moves its current period at its own now, so for a question asked as of another day the views' periodStart (computed for asOf) is the one to read." }
+    periodEndsOn: { format: "ISO 8601 timestamp, UTC", description: "The last instant of the current billing period, by Lago's clock (23:59:59 the day before the next period starts). NOT the renewal: a subscription renews when its next period STARTS, the day after. Periods start on the anniversary day of subscriptionAt every interval, clamped to the month's end (anchored on the 31st, it renews on the 30th of a 30-day month and the 28th or 29th of February); calendar billing starts them on the 1st. The renewsOn of LagoCustomerSubscriptions and LagoRecurringRevenue applies that rule as of any day." }
     endingOn: { format: "ISO 8601 timestamp, UTC", description: "When it is set to end on its own (ending_at); empty means it renews until somebody ends it." }
     canceledOn: { format: "ISO 8601 timestamp, UTC", description: "When a pending subscription was canceled before it started (Lago's clock); empty otherwise." }
     cancellationReason: "Why it was canceled: payment_failed, timeout or manual; empty unless canceled."

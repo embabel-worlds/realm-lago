@@ -44,7 +44,7 @@
     customer:
       type: string
       default: ""
-      description: "Only this customer: their exact name, or their exact external id. Empty = every customer. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
+      description: "Only this customer: their exact name, or their exact external id. Empty = every customer. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
     currency:
       type: string
       default: ""
@@ -80,28 +80,40 @@
 # A fragment of a name becomes candidates, never figures. Lago's search is a substring match over
 # names, external id and email, so it finds near-named customers by construction; the view returns
 # who they are and nothing they owe or pay, so no single call can answer a figure for the wrong one.
+# RANKED BY CLOSENESS, NEVER ALPHABETICALLY: the exact record first, then the names nearest to what
+# was asked. Every candidate whose name contains the term differs from it only by what was added
+# around it, so its edit distance IS the difference in length, and that is the order; candidates
+# found by email or id alone come after them. Alphabetical order put a coded decoy ('D171 …') ahead
+# of the company itself, and a caller reading the first row took the decoy.
 - name: LagoFindCustomer
   description: >-
     Find billing customers from a name or a fragment of one: candidate names and external ids ONLY,
     no amounts. THE first step when only part of a customer's name is known, or when a view asked
-    by exact name returned nothing. exactName says which candidate is named exactly as asked. A
-    candidate whose name differs by a legal suffix, prefix or code is a DIFFERENT customer: report it
-    as a near match, never as the one asked about, and never its figures as theirs. One call.
+    by exact name returned nothing. The exact match comes FIRST, with exactName true; then the
+    closest names, nearest first (fewest characters added to what was asked), never alphabetically.
+    When an exact record exists, answer for it alone: a candidate whose name differs by a legal
+    suffix, prefix or code is a DIFFERENT customer, so report it as a near match in a separate
+    sentence, never as the one asked about, and never its figures as theirs or added to theirs.
+    One call.
   outputLabel: FoundCustomerRow
   params:
     name:
       type: string
       required: true
-      description: "A customer's name, a fragment of it, an external id or an email. Matched as a case-insensitive substring of name, legal name, external id and email."
+      description: "A customer's name, a fragment of it, an external id or an email. Matched as a case-insensitive substring of name, legal name, external id and email. When a candidate is named exactly this (exactName true, the first row), answer for that customer alone."
     limit:
       type: int
       default: 50
-      description: "Maximum candidates."
+      description: "Maximum candidates, nearest first."
   cypher: |
     MATCH (s:LagoCustomerSearch {term: $name})-[:FINDS]->(c:BillingCustomer)
     RETURN c.name AS customer, c.externalId AS customerExternalId, c.legalName AS legalName,
            c.url AS website, c.email AS email, c.name = $name OR c.externalId = $name AS exactName
-    ORDER BY exactName DESC, customer, customerExternalId
+    ORDER BY exactName DESC,
+             CASE WHEN toLower(coalesce(customer, '')) CONTAINS toLower($name) THEN 0 ELSE 1 END,
+             abs(size(coalesce(customer, '')) - size($name)),
+             CASE WHEN toLower(coalesce(customer, '')) STARTS WITH toLower($name) THEN 0 ELSE 1 END,
+             customer, customerExternalId
     LIMIT $limit
 
 - name: LagoCustomerInvoices
@@ -118,7 +130,7 @@
     customer:
       type: string
       required: true
-      description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only."
+      description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first."
     paymentStatus:
       type: string
       default: ""
@@ -234,66 +246,134 @@
     annualized through each plan's interval (monthly x12, quarterly x4, semiannual x2, weekly x52,
     yearly x1). THE answer for "who are our biggest customers", "ARR by customer",
     "how much recurring revenue is at stake with <customer>". Base plan prices only: usage charges
-    and taxes are not in it. Billing ONLY — not for revenue tied to support cases or deals.
+    and taxes are not in it. nextRenewal is the earliest day one of their subscriptions starts its
+    next period after asOf (default today), by the anniversary rule of LagoCustomerSubscriptions.
+    Billing ONLY — not for revenue tied to support cases or deals.
   outputLabel: CustomerRecurringRow
   # One path, customers first: their subscriptions ride the swept books by customerExternalId (HAS_SUBSCRIPTION's
   # materializedKeyField) rather than one fetch per customer, refused above 200 (embabel/me#1489), and each
   # subscription's plan is one lookup per distinct plan code, cached an hour. Matching the plans, the
   # subscriptions and the customers as three separate sets and joining them exceeded the engine's match budget
-  # at 3,356 customers.
+  # at 3,356 customers. The renewal is the period-start rule written out at LagoCustomerSubscriptions, applied
+  # to each subscription before the per-customer sums; keep the two in step.
   params:
+    asOf:
+      type: string
+      default: ""
+      description: "The day nextRenewal is counted from, YYYY-MM-DD: the first period start AFTER it. Empty = today."
     limit:
       type: int
       default: 50
       description: "Maximum rows."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan)
-    WITH c, s, p,
+    WITH c, s, p, CASE WHEN $asOf = '' THEN date() ELSE date($asOf) END AS asOf,
+         date(substring(s.subscriptionAt, 0, 10)) AS startDay,
+         CASE p.interval WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 WHEN 'semiannual' THEN 6
+                         WHEN 'yearly' THEN 12 END AS months,
          CASE p.interval WHEN 'weekly' THEN 52 WHEN 'monthly' THEN 12 WHEN 'quarterly' THEN 4
                          WHEN 'semiannual' THEN 2 WHEN 'yearly' THEN 1 END AS periodsPerYear
+    WITH c, s, p, asOf, startDay, months, periodsPerYear,
+         CASE WHEN s.billingTime <> 'calendar' THEN startDay
+              WHEN p.interval = 'weekly' THEN date('1970-01-05')
+              ELSE date({year: startDay.year, month: 1, day: 1}) END AS anchor
+    WITH c, s, p, asOf, startDay, months, periodsPerYear, anchor,
+         CASE WHEN months IS NOT NULL THEN ((asOf.year - anchor.year) * 12 + asOf.month - anchor.month) / months
+              WHEN p.interval = 'weekly' THEN duration.inDays(anchor, asOf).days / 7 END AS k
+    WITH c, s, p, periodsPerYear,
+         head([d IN CASE WHEN k IS NULL THEN []
+                         ELSE [i IN range(CASE WHEN k < 1 THEN 0 ELSE k - 1 END, CASE WHEN k < 1 THEN 1 ELSE k + 1 END) |
+                               CASE WHEN months IS NULL THEN anchor + duration({days: 7 * i})
+                                    ELSE anchor + duration({months: months * i}) END] END
+               WHERE d > asOf AND d > startDay]) AS nextStart
+    WITH c, s, p, periodsPerYear,
+         CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
+              ELSE toString(nextStart) END AS renewsOn
     RETURN c.name AS customer, c.externalId AS customerExternalId, c.url AS customerUrl,
            s.currency AS currency, count(s) AS activeSubscriptions,
            collect(DISTINCT p.name) AS plans,
            sum(s.amount * periodsPerYear) AS annualRecurring,
            sum(s.amount * periodsPerYear) / 12.0 AS monthlyRecurring,
            sum(CASE WHEN periodsPerYear IS NULL THEN 1 ELSE 0 END) AS notAnnualized,
-           min(s.periodEndsOn) AS nextRenewal
+           min(renewsOn) AS nextRenewal
     ORDER BY annualRecurring DESC
     LIMIT $limit
 
 # One customer's subscriptions, every status, each with its plan's NAME: a subscription carries only
 # its plan's code, and its own name (`product`) is what its invoices print, which can read like a
 # plan and is not one. Exact customer only, like every view that returns a figure.
+#
+# RENEWAL IS A PERIOD START, AS OF A DAY. Lago reports only its CURRENT period, computed at its own
+# clock, and the end of that period is the last second before the renewal, not the renewal. So the
+# periods are computed here from the subscription's anchor, for the day asked about (asOf):
+# anniversary billing starts a period on subscriptionAt's day every interval, and a day the month
+# lacks is the month's last (`date + duration({months: n})` clamps exactly so, from the anchor, never
+# step by step, so a 31st comes back after a short month); calendar billing starts them on the 1st
+# (a Monday, weekly). renewsOn is the first period start after asOf; periodStart and periodEnd are
+# the period asOf falls in. LagoRecurringRevenue applies the same rule; keep the two in step.
 - name: LagoCustomerSubscriptions
   description: >-
     One customer's subscriptions in every status, by exact name or external id: plan name and code,
-    status, start, next renewal, price per period and currency. THE answer for "what plan is
-    <customer> on", "does <customer> have a subscription", "when does <customer> renew", "did
-    <customer> cancel". plan is the plan's name; product is what the subscription's invoices print,
-    not the plan. A near name is a different customer, and no rows for this name is the answer.
-    A few calls: the search, their subscriptions, and each plan (cached an hour).
+    status, start, the billing period as of a day and the next renewal after it, price per period
+    and currency. THE answer for "what plan is <customer> on", "does <customer> have a
+    subscription", "when does <customer> renew (as of <day>)", "did <customer> cancel". renewsOn is
+    the day the NEXT period starts after asOf (default today), by the anniversary rule; periodStart
+    and periodEnd are the period asOf is in, both inclusive days. plan is the plan's name; product is
+    what the subscription's invoices print, not the plan. A near name is a different customer, and
+    no rows for this name is the answer. A few calls: the search, their subscriptions, and each plan
+    (cached an hour).
   outputLabel: CustomerSubscriptionRow
   params:
     customer:
       type: string
       required: true
-      description: "The customer: their exact name, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; to find a customer from a fragment run LagoFindCustomer, which returns names and ids only."
+      description: "The customer: their exact name, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first."
     status:
       type: string
       default: ""
       description: "Only this status, Lago's word exactly: active, pending, incomplete, terminated or canceled. Empty = every status."
+    asOf:
+      type: string
+      default: ""
+      description: "The day the question is asked as of, YYYY-MM-DD: renewsOn is the first period start AFTER it, and periodStart/periodEnd the period it falls in. Empty = today. Pass the question's own 'today' when it names one."
   # The search finds a superset; the WHERE keeps exactly the customer asked about. Their subscriptions
-  # in every status are one call (read whole), and each plan is a lookup cached for an hour.
+  # in every status are one call (read whole), and each plan is a lookup cached for an hour. The
+  # periods are three candidates around asOf: k is how many whole intervals separate the anchor's
+  # month (or week) from asOf's, and the true period start is k-1 or k, the renewal k or k+1.
   cypher: |
     MATCH (q:LagoCustomerSearch {term: $customer})-[:FINDS]->(c:BillingCustomer)
     WHERE c.name = $customer OR c.externalId = $customer
     MATCH (c)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
     WHERE ($status = '' OR s.status = $status)
     OPTIONAL MATCH (s)-[:ON_PLAN]->(p:BillingPlan)
+    WITH c, s, p, CASE WHEN $asOf = '' THEN date() ELSE date($asOf) END AS asOf,
+         date(substring(s.subscriptionAt, 0, 10)) AS startDay,
+         CASE p.interval WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 WHEN 'semiannual' THEN 6
+                         WHEN 'yearly' THEN 12 END AS months
+    WITH c, s, p, asOf, startDay, months,
+         CASE WHEN s.billingTime <> 'calendar' THEN startDay
+              WHEN p.interval = 'weekly' THEN date('1970-01-05')
+              ELSE date({year: startDay.year, month: 1, day: 1}) END AS anchor
+    WITH c, s, p, asOf, startDay, months, anchor,
+         CASE WHEN months IS NOT NULL THEN ((asOf.year - anchor.year) * 12 + asOf.month - anchor.month) / months
+              WHEN p.interval = 'weekly' THEN duration.inDays(anchor, asOf).days / 7 END AS k
+    WITH c, s, p, asOf, startDay,
+         CASE WHEN k IS NULL OR s.status <> 'active' THEN []
+              ELSE [i IN range(CASE WHEN k < 1 THEN 0 ELSE k - 1 END, CASE WHEN k < 1 THEN 1 ELSE k + 1 END) |
+                    CASE WHEN months IS NULL THEN anchor + duration({days: 7 * i})
+                         ELSE anchor + duration({months: months * i}) END] END AS starts
+    WITH c, s, p, asOf, startDay, starts,
+         [d IN starts WHERE d > asOf AND d > startDay] AS ahead,
+         [d IN starts WHERE d <= asOf AND d >= startDay] AS begun
+    WITH c, s, p, asOf, head(ahead) AS nextStart,
+         CASE WHEN size(starts) = 0 OR asOf < startDay THEN null ELSE coalesce(last(begun), startDay) END AS currentStart
     RETURN c.name AS customer, c.externalId AS customerExternalId, s.externalId AS subscription,
            p.name AS plan, s.planCode AS planCode, p.interval AS interval, s.product AS product,
-           s.status AS status, s.subscriptionAt AS startedOn,
-           CASE WHEN s.status = 'active' THEN s.periodEndsOn END AS renewsOn,
+           s.status AS status, s.subscriptionAt AS startedOn, toString(asOf) AS asOf,
+           toString(currentStart) AS periodStart,
+           CASE WHEN currentStart IS NULL THEN null ELSE toString(nextStart - duration({days: 1})) END AS periodEnd,
+           CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
+                ELSE toString(nextStart) END AS renewsOn,
            s.endingOn AS endingOn, s.terminatedOn AS terminatedOn, s.canceledOn AS canceledOn,
            s.amount AS amountPerPeriod, s.currency AS currency
     ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 WHEN 'incomplete' THEN 2 ELSE 3 END,
