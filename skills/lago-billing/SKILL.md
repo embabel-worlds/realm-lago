@@ -42,4 +42,4 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 - Overdue is Lago's own flag; ARR annualizes through the plan's interval, never by assuming monthly.
 - For questions across many customers (top debtors, totals for the whole book), use the realm's views (`view_run`); the methods are per customer.
 - What a customer is subscribed to (plan names, statuses, renewals): the `LagoCustomerSubscriptions` view. A subscription's `product` is what its invoices print, not the plan.
-- "Issued in" a period is the business's day, `businessIssuedOn`; `issuedOn` is the day Lago recorded it.
+- "Issued in" a period is Lago's issue day, `issuedOn`, which Lago filters: every window is on it. An imported invoice reads as issued on its import day; `businessIssuedOn` is the day its own book recorded, for information only.
