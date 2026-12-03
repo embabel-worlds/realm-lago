@@ -198,6 +198,14 @@
        "type": "integer"
       },
       "description": "Only invoices whose total_amount_cents is at most this many CENTS, inclusive."
+     },
+     {
+      "name": "search_term",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "Case-insensitive substring over the invoice number and the customer's name, external id and email (verified on a running Lago): a superset of one customer's invoices, so keep the exact customer in the query."
      }
     ],
     "responses": {

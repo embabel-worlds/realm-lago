@@ -569,6 +569,74 @@
 # thousands of calls, and a question that wants subscriptions starts from the subscriptions. A
 # one-off invoice bills none and answers an empty list. A finalized invoice's subscriptions never
 # change, but the subscription's own status does, so the window is the subscriptions list's.
+# One customer's invoices in ONE call, by the customer's name or external id: Lago's invoice
+# search matches the invoice number and the customer's name, external id and email, case
+# ignored, so a name finds that customer's invoices (and any near name's, which the view's exact
+# filter drops) without first looking the customer up. Same projection as the customer door.
+- name: lagoInvoicesBySearch
+  kind: api
+  operation: lagoInvoicesList
+  records: "$.invoices[*]"
+  keyArg: search_term
+  echoKeyAs: term
+  batchSafe: false
+  args: { per_page: 200, status: finalized }
+  paging: { style: page, param: page, size: 200, maxPages: 20 }
+  orderedBy:
+    - { property: issuedOn, descending: true }
+  pushdown:
+    - { property: paymentStatus, op: EQUALS, argPath: "payment_status", clause: "{value}",
+        valuePattern: '^(pending|succeeded|failed)$' }
+    - { property: issuedOn, op: GREATER_THAN_OR_EQUAL, argPath: "issuing_date_from", clause: "{value}",
+        valuePattern: '^(\d{4}-\d{2}-\d{2})$' }
+    - { property: issuedOn, op: LESS_THAN_OR_EQUAL, argPath: "issuing_date_to", clause: "{value}",
+        valuePattern: '^(\d{4}-\d{2}-\d{2})$' }
+  project:
+    id: lago_id
+    number: number
+    customerExternalId: customer.external_id
+    customerName: customer.name
+    customerUrl: customer.url
+    paymentStatus: payment_status
+    overdue: payment_overdue
+    disputeLostOn: payment_dispute_lost_at
+    amountCents: total_amount_cents
+    amountPaidCents: total_paid_amount_cents
+    amountDueCents: total_due_amount_cents
+    taxAmountCents: taxes_amount_cents
+    currency: currency
+    issuedOn: issuing_date
+    dueOn: payment_due_date
+    netPaymentTerm: net_payment_term
+    createdAt: created_at
+    invoiceType: invoice_type
+    sourceUrl: web_url
+    # No `metadata`: see lagoInvoicesAll. The entries reach the graph as LagoInvoiceMetadata.
+  # A succeeded invoice is paid in full and owes nothing — see lagoInvoicesAll.
+  compute:
+    amountPaidCents: "CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END"
+    amountDueCents: "CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END"
+    amount: "toFloat(r.amountCents) / 100.0"
+    amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
+    amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    disputeLost: "r.disputeLostOn IS NOT NULL"
+    # The business's own dates, where a migrated book left them in the `dates` metadata entry
+    # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
+    # Lago dates are the real ones. Read from the raw `metadata` list, which no projection can hold.
+    # A part that is empty or not a whole day reads as absent, so it falls back rather than
+    # comparing a fragment of text as a date. No paid fallback: Lago records no payment date.
+    businessIssuedOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'issued=' AND size(p) >= 17 | substring(p, 7, 10)])]), r.issuedOn)"
+    businessDueOn: "coalesce(head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'due=' AND size(p) >= 14 | substring(p, 4, 10)])]), r.dueOn)"
+    businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
+  cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }
+
+# THE SUBSCRIPTIONS AN INVOICE BILLS. Lago's invoice LIST carries no subscriptions; the single-invoice
+# read does (`invoice.subscriptions`, each in the subscriptions list's own shape), so this is one call
+# per invoice, keyed by Lago's id. It is the edge from an invoice a question already holds — one
+# customer's, one window's — not a way to read the book: the subscription a book's invoices bill is
+# thousands of calls, and a question that wants subscriptions starts from the subscriptions. A
+# one-off invoice bills none and answers an empty list. A finalized invoice's subscriptions never
+# change, but the subscription's own status does, so the window is the subscriptions list's.
 - name: lagoSubscriptionsByInvoice
   kind: api
   operation: lagoInvoiceGet

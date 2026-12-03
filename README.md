@@ -37,11 +37,12 @@ definition of "the same account", and a realm that kept a copy of it would drift
   parameter described by what it was seen to do when called. A query parameter the spec does not
   declare is never sent, so every filter a producer pushes is declared here.
 - `types/` — `LagoBooks` (the door, one scope, default `all`), `LagoCustomerSearch` (a search
-  by a term, so a customer named in a question costs one call), `LagoCustomer`
+  by a term, so a customer named in a question costs one call), `LagoInvoiceSearch` (invoices by
+  a term, so a named customer's invoices are one call), `LagoCustomer`
   (`parents: [BillingCustomer]`, `url` → `hub: CustomerAccount`), `LagoSubscription`, `LagoPlan`,
   `LagoInvoice`, and `LagoInvoiceMetadata` (an invoice's key/values, brought with it).
-- `producers/` — the listings as doors, a search, customers by domain, and subscriptions /
-  invoices by customer. Each says which of Lago's filters it sends and which it does not, and why.
+- `producers/` — the listings as doors, searches of customers and of invoices, customers by
+  domain, and subscriptions / invoices by customer. Each says which of Lago's filters it sends and which it does not, and why.
 - `views/` — `LagoFindCustomer` (a name or fragment to candidate names and external ids, no
   figures; the exact match first and flagged, then the nearest names), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
   id), `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`,
@@ -77,7 +78,8 @@ every Lago release accepts.
 | Question | Sent to Lago | Calls |
 |---|---|---|
 | one customer by external id | `customers?external_id=` | 1 |
-| one customer by name (`LagoCustomerSearch`, `LagoCustomerInvoices`) | `customers?search_term=`, then `invoices?external_customer_id=` | 2 |
+| one customer's invoices by name (`LagoInvoiceSearch`, `LagoCustomerInvoices`) | `invoices?search_term=` | 1 |
+| one customer by name (`LagoCustomerSearch`), then their subscriptions | `customers?search_term=`, then `subscriptions?external_customer_id=` | 2 |
 | one customer's invoices, subscriptions | `external_customer_id=` | 1 each |
 | the subscription an invoice bills (`BILLED_FOR`) | `invoices/{lago_id}`, which alone carries `subscriptions` | 1 per invoice |
 | invoices by payment status, currency, type, overdue, lost dispute, amount range | `payment_status=`, `currency=`, `invoice_type=`, `payment_overdue=`, `payment_dispute_lost=true`, `amount_from=`/`amount_to=` | one page per 200 matching |

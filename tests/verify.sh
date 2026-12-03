@@ -128,7 +128,7 @@ check "one customer's invoices, by external id" "$PROBE_INVOICES" "$(n "$R")"
 at_most "one customer's invoices, by external id" 1 "$(calls "$R")"
 V=$(view LagoCustomerInvoices "$(python3 -c 'import json,sys; print(json.dumps({"customer": sys.argv[1]}))' "$PROBE_NAME")")
 check "view: one customer's invoices, by exact name" "$PROBE_INVOICES" "$(rows "$V")"
-at_most "view: one customer's invoices, by exact name (search + invoices)" 2 "$(vcalls "$V")"
+at_most "view: one customer's invoices, by exact name (one invoice search)" 1 "$(vcalls "$V")"
 V=$(view LagoCustomerInvoices "$(python3 -c 'import json,sys; print(json.dumps({"customer": sys.argv[1], "paymentStatus": "unpaid"}))' "$PROBE_NAME")")
 check "view: what that customer owes, per currency (cents)" "$PROBE_OWED" "$(whole "$V" '
 import json,sys,collections; c=collections.Counter()

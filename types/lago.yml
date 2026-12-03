@@ -86,6 +86,20 @@
         WHERE i.paymentStatus <> 'succeeded'
         RETURN c.name AS customer, i.currency AS currency, count(i) AS unpaidInvoices, sum(i.amountDue) AS owed
 
+- name: LagoInvoiceSearch
+  visibility: internal
+  userAnchor: false
+  description: >-
+    A search of Lago's invoices by a term; one node per term, never stored. Pin the term and FINDS
+    returns every finalized invoice whose number or whose customer's name, external id or email
+    CONTAINS it, case ignored: a superset, so filter on i.customerName = or i.customerExternalId =
+    for the customer meant. One call for a customer's invoices, where finding the customer first
+    is two.
+  properties:
+    term:
+      identity: true
+      description: "The text searched for, as given: a customer's exact name or external id, or an invoice number."
+
 - name: LagoCustomer
   visibility: internal
   userAnchor: false
@@ -344,6 +358,15 @@
         Every finalized invoice on the books, newest issued first. Sent to Lago when the query
         filters on them: customerExternalId, paymentStatus (=), currency, invoiceType, overdue,
         disputeLost (= true), issuedOn (bare-date >=, <=, =) and amountCents (>=, <=).
+      brings:
+        - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
+    - anchorLabel: LagoInvoiceSearch
+      relationship: FINDS
+      keyField: term
+      recordKeyField: term
+      producer: lagoInvoicesBySearch
+      maxFanoutTotal: 5000
+      description: "Finalized invoices whose number or customer name, external id or email contains the term, case ignored. One call per 200; filter on customerName or customerExternalId for one customer."
       brings:
         - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
     - anchorLabel: LagoCustomer
