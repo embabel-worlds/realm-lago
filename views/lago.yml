@@ -19,7 +19,8 @@
 # constant, so an empty one drops the filter and a set one is the plain predicate, which is sent to
 # Lago wherever a rule covers it (producers/lago.yml says which).
 #
-# COST. A view over one customer reads that customer (two calls: the search, then their invoices).
+# COST. A view over one customer reads that customer: their invoices are one call (the invoice
+# search); their subscriptions two (the customer search, then the subscriptions).
 # A view over the books reads the whole book once per cache window unless its filters narrow it.
 
 - name: LagoUnpaidInvoices
@@ -115,8 +116,8 @@
 
 - name: LagoCustomerInvoices
   description: >-
-    One customer's invoices, by exact name or external id, newest first. Two source calls
-    whatever the size of the book. THE answer for "what does <customer> owe",
+    One customer's invoices, by exact name or external id, newest first. One source call per
+    200 of their invoices, whatever the size of the book. THE answer for "what does <customer> owe",
     "show <customer>'s invoices", "<customer>'s last invoice", "has <customer> paid". The name
     is matched EXACTLY: a near name is a different customer, and no rows for this name is the
     answer. paymentStatus 'unpaid' means pending or failed. Several customers can share a name: the
@@ -144,18 +145,18 @@
       type: int
       default: 200
       description: "Maximum invoices."
-  # The search finds a superset (substring, case ignored, over names, external id and email), so
-  # the WHERE says which customer is meant; their invoices are then one call, read whole and shared.
+  # The invoice search finds a superset (substring, case ignored, over the number and the
+  # customer's names, external id and email) in one call; the WHERE keeps the customer meant.
   cypher: |
-    MATCH (s:LagoCustomerSearch {term: $customer})-[:FINDS]->(c:BillingCustomer)
-    WHERE c.name = $customer OR c.externalId = $customer
-    MATCH (c)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE ($paymentStatus = ''
+    MATCH (:LagoInvoiceSearch {term: $customer})-[:FINDS]->(i:BillingInvoice)
+    WITH i, i.customerName AS customerName, i.customerExternalId AS customerExternalId
+    WHERE (customerName = $customer OR customerExternalId = $customer)
+      AND ($paymentStatus = ''
            OR i.paymentStatus = $paymentStatus
            OR ($paymentStatus = 'unpaid' AND i.paymentStatus <> 'succeeded'))
       AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
       AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
-    RETURN c.name AS customer, c.externalId AS customerExternalId, i.number AS invoice,
+    RETURN customerName AS customer, customerExternalId, i.number AS invoice,
            i.paymentStatus AS paymentStatus, i.overdue AS overdue, i.amount AS amount,
            i.amountDue AS amountDue, i.currency AS currency, i.invoiceType AS invoiceType,
            i.issuedOn AS issuedOn, i.dueOn AS dueOn, i.sourceUrl AS sourceUrl
