@@ -245,7 +245,7 @@
                         amount: i.amount, amountDue: i.amountDue, currency: i.currency, invoiceType: i.invoiceType,
                         owed: reduce(owed = 0, x IN kept | owed + CASE WHEN x.currency = i.currency THEN x.amountDueCents ELSE 0 END) / 100.0,
                         issuedOn: i.issuedOn, dueOn: i.dueOn, url: i.sourceUrl,
-                        note: 'Invoices of "' + customer + '" only.' + (CASE WHEN leftOut > 0 THEN ' Their other invoices, left out by the filters asked for or the default invoiceStatus: ' + toString(leftOut) + '.' ELSE '' END)}]
+                        note: 'Invoices of exactly "' + customer + '" only. If the question names it with any other word or suffix (AB, Ltd, Inc, GmbH, Group), these belong to another customer.' + (CASE WHEN leftOut > 0 THEN ' Their other invoices, left out by the filters asked for or the default invoiceStatus: ' + toString(leftOut) + '.' ELSE '' END)}]
                 WHEN customer IS NULL THEN [{note: 'NO INVOICE is made out to "' + $customer + '": billing has nothing owed, paid or issued under that name. Do not answer with another customer, however similar the name. (Only if this result is marked partial: Lago was not fully read, so ask again.) To help with part of a name, or a mistyped one, LagoFindCustomer with similar: true lists similar names to ask the person about.'}]
                 ELSE [{note: '"' + customer + '" has no invoice that matches what was asked. Their other invoices, left out by the filters: ' + toString(leftOut) + '.'}] END AS row
     RETURN $customer AS askedFor, row.note AS note, customer, customerExternalId, size(kept) AS invoices,
@@ -518,7 +518,7 @@
             renewsOn: CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
                            ELSE toString(nextStart) END,
             endingOn: s.endingOn, terminatedOn: s.terminatedOn, canceledOn: s.canceledOn, amount: s.amount, currency: s.currency,
-            note: 'Subscriptions of "' + customer + '" only.'} END) AS found
+            note: 'Subscriptions of exactly "' + customer + '" only. If the question names it with any other word or suffix (AB, Ltd, Inc, GmbH, Group), these belong to another customer.'} END) AS found
     // A customer with none, and a name with no customer, still get a row: the one that says so.
     UNWIND CASE WHEN size(found) > 0 THEN found
                 WHEN customer IS NULL THEN [{note: 'NO CUSTOMER NAMED "' + $customer + '" in billing: it has no subscription, plan or renewal. Do not answer with another customer, however similar the name. (Only if this result is marked partial: Lago was not fully read, so ask again.) To help with part of a name, or a mistyped one, LagoFindCustomer with similar: true lists similar names to ask the person about.'}]
