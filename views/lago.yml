@@ -5,19 +5,40 @@
 # otherwise silently answer for this one.
 #
 # Money leaves here in MAJOR units of the row's `currency`: Lago speaks cents, and the views are
-# where that is put right. Every invoice row carries `sourceUrl`, which opens the invoice in Lago.
+# where that is put right. Amounts in different currencies are never added, and an order by amount
+# across currencies is an order of numbers, not of value: each view that has one says so. Every invoice
+# row carries `sourceUrl`, which opens the invoice in Lago.
 #
-# PARAMS. A customer name matches EXACTLY, always, on every view that returns a figure. A name that
-# differs by a legal suffix ('Ltd', 'Inc'), a prefix or a code is a different customer, and the
-# figures of a near-named one reported as the asked one's are a wrong answer that reads as a right
-# one. So a fragment never reaches a figure: LagoFindCustomer turns it into candidate names and
-# external ids, with no amounts, and the caller then asks about one of them by its exact name or id.
-# There is no `customerMatch` any more: the engine refuses an argument a view does not declare, and
-# says which it does, so a caller still sending it learns that in one call rather than getting a
-# fuzzy match back.
+# EVERY FILTER IS IN THE CYPHER, on a declared property, and goes to Lago by a rule in
+# producers/lago.yml. A bill is `invoiceStatus = 'finalized'` and a subscription that bills is
+# `status = 'active'`, written in each view that means it. They used to be fixed in the request, or left to
+# Lago's own default, where neither the query nor the answer showed that anything was left out.
+# A parameter with a fixed set of values declares `choices`, because a word Lago does not know matched
+# nothing and read as "none". A view that lists up to $limit rows carries the total in a column, because a
+# list cut at its limit looks exactly like a whole one; a ranking also says how many tie with its last row.
+# A view whose answer depends on the day returns that day as `asOf`.
+#
+# A NAME IS ONE CUSTOMER'S, WORD FOR WORD. 'Acme AB' is not 'Acme', whichever of them exists.
+#   - a name is compared by its letters and digits alone, case ignored: capitals, spaces and punctuation
+#     are typing; any other word is another name. An external id is compared exactly;
+#   - a name nobody has gets a ROW saying so and what the answer is. No rows is ambiguous, and the host
+#     marks it FETCHED_NOT_MATCHED when the search read near names on the way;
+#   - that row says how to look for similar names and not whether there are any: offered one, a caller
+#     answered for it;
+#   - a similar name is returned only when asked for, in a column of its own (similarCustomer), and never
+#     with its external id, which is the key to its figures;
+#   - every row about one customer says what was asked for and whose figures these are.
+#
+# THE SEARCH TERM. Lago's search is a case-insensitive substring match that takes no wildcard, so what is
+# sent is one word of the name, the longer of its first two: every way of typing the name contains it, and
+# the WHERE keeps the customer meant. An external id or an email (no space, with a digit or an @) is sent
+# whole. The expression is written out in each view that searches, since Cypher has no way to name one. Its
+# accumulator is `text` and not `s`: where the query also binds a node `s`, the host takes the one for the
+# other, reads the key as computed from rows, and does not search.
+#
 # Optional filters are written `($p = '' OR x.prop = $p)`: the engine reads a spliced parameter as a
 # constant, so an empty one drops the filter and a set one is the plain predicate, which is sent to
-# Lago wherever a rule covers it (producers/lago.yml says which).
+# Lago wherever a rule covers it.
 #
 # COST. A view over one customer reads that customer: their invoices are one call (the invoice
 # search); their subscriptions two (the customer search, then the subscriptions).
@@ -25,27 +46,34 @@
 
 - name: LagoUnpaidInvoices
   description: >-
-    Unpaid invoices (pending or failed) across the whole book, largest first; a customer is matched
-    by exact name or id only. Payment pending, or
-    tried and FAILED. THE answer for "who owes us money", "unpaid invoices", "failed payments" (paymentStatus =
-    failed) and "unpaid invoices in GBP / issued in a window". For ONE customer use
-    LagoCustomerInvoices, which reads only theirs. NOT about RETRIES or ATTEMPTS — "failed" is not
-    "retried". NOT for a question that also mentions support cases, deals or the CRM.
+    Unpaid bills (pending or failed) across the whole book, largest first, up to `limit`. Every
+    finalized invoice not yet paid: payment pending, or tried and FAILED, INCLUDING those not due yet;
+    `overdue` is computed from the
+    due date as of the day in `asOf` (today unless given); Lago's own overdue flag differs, lagging days
+    behind, and is not used. Answers "unpaid invoices", "failed
+    payments" (paymentStatus = failed), "overdue invoices" (overdueOnly = true) and "unpaid invoices in GBP /
+    issued in a window". invoicesInAll on every row is how many match altogether: when it is more than the
+    rows returned the list is cut, so never total the rows; for totals use LagoPaymentStatusCounts, per
+    customer LagoReceivablesByCustomer. Largest is by the number, whatever the currency: pass currency to
+    compare amounts. For ONE customer use LagoCustomerInvoices. Drafts and voided invoices are not bills
+    and are left out. NOT about RETRIES or ATTEMPTS — "failed" is not "retried". NOT for a question that
+    also mentions support cases, deals or the CRM.
   synonyms: [receivable, bill, debtor]
   outputLabel: UnpaidInvoiceRow
   params:
     paymentStatus:
       type: string
       default: ""
-      description: "Only this payment status: pending or failed (sent to Lago). Empty = both. Any other value matches nothing."
-    customer:
-      type: string
-      default: ""
-      description: "Only this customer: their exact name, or their exact external id. Empty = every customer. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first. Reads the whole unpaid book; for one customer LagoCustomerInvoices is cheaper."
+      choices: ["", pending, failed]
+      description: "Only this payment status: pending or failed (sent to Lago). Empty = both."
+    overdueOnly:
+      type: boolean
+      default: false
+      description: "true: only those past due as of `asOf`."
     currency:
       type: string
       default: ""
-      description: "Only invoices in this ISO 4217 currency, e.g. GBP (sent to Lago). Empty = every currency."
+      description: "Only invoices in this ISO 4217 currency, e.g. GBP, in capitals (sent to Lago). Empty = every currency."
     issuedFrom:
       type: string
       default: ""
@@ -54,43 +82,49 @@
       type: string
       default: ""
       description: "Only invoices Lago issued on or before this day, YYYY-MM-DD, inclusive (sent to Lago). Empty = no upper bound."
+    asOf:
+      type: string
+      default: ""
+      description: "The day to judge overdue by, YYYY-MM-DD: past due BEFORE it. Empty = today, which the asOf column then shows. Pass the question's own 'today' when it names one."
     limit:
       type: int
       default: 100
-      description: "Maximum invoices."
+      description: "Maximum invoices returned; invoicesInAll counts them all."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE i.paymentStatus <> 'succeeded'
+    WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
       AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
       AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
-      AND ($customer = '' OR i.customerName = $customer OR i.customerExternalId = $customer)
+    WITH i, CASE WHEN $asOf = '' THEN toString(date()) ELSE toString(date($asOf)) END AS asOf
+    WHERE (NOT $overdueOnly OR i.dueOn < asOf)
+    // The number breaks the last tie, so the first $limit are the same on every run.
+    WITH i, asOf ORDER BY i.amountDue DESC, i.currency, i.number
+    WITH collect(i) AS unpaid, asOf
+    WITH unpaid, asOf, last(unpaid[0..$limit]) AS lastListed
+    UNWIND unpaid[0..$limit] AS i
     RETURN i.number AS invoice, i.customerName AS customer, i.customerExternalId AS customerExternalId,
-           i.customerUrl AS customerUrl, i.paymentStatus AS paymentStatus, i.overdue AS overdue,
+           i.customerUrl AS customerUrl, i.paymentStatus AS paymentStatus, i.dueOn < asOf AS overdue,
            i.amountDue AS amountDue, i.currency AS currency,
-           i.issuedOn AS issuedOn, i.dueOn AS dueOn, i.sourceUrl AS sourceUrl
-    ORDER BY amountDue DESC
-    LIMIT $limit
+           i.issuedOn AS issuedOn, i.dueOn AS dueOn, asOf, i.sourceUrl AS sourceUrl,
+           size(unpaid) AS invoicesInAll,
+           size([x IN unpaid[$limit..] WHERE x.amountDue = lastListed.amountDue]) AS tiedButNotListed
 
-# A fragment of a name becomes candidates, never figures. Lago's search is a substring match over
-# names, external id and email, so it finds near-named customers by construction; the view returns
-# who they are and nothing they owe or pay, so no single call can answer a figure for the wrong one.
-# RANKED BY CLOSENESS, NEVER ALPHABETICALLY: the exact record first, then the names nearest to what
-# was asked. Every candidate whose name contains the term differs from it only by what was added
-# around it, so its edit distance IS the difference in length, and that is the order; candidates
-# found by email or id alone come after them. Alphabetical order put a coded decoy ('D171 …') ahead
-# of the company itself, and a caller reading the first row took the decoy.
+# Who a name is, never what they owe. THE FIRST ROWS ANSWER "is there a customer called this", yes or no,
+# in words. Similar names are behind `similar: true`, and come without an external id: what they are for is
+# asking the person "did you mean …", and the name the person then confirms goes to LagoCustomerInvoices or
+# LagoCustomerSubscriptions like any other. Similar is: the name contains what was asked, or they share a
+# word, which is what finds a mistyped name. Ranked by words shared, then by the difference in length.
 - name: LagoFindCustomer
   description: >-
-    Find billing customers from a name or a fragment of one: candidate names and external ids ONLY,
-    no amounts. THE first step when only part of a customer's name is known, or when a view asked
-    by exact name returned nothing. The exact match comes FIRST, with exactName true; then the
-    closest names, nearest first (fewest characters added to what was asked), never alphabetically.
-    When an exact record exists, answer for it alone: a candidate whose name differs by a legal
-    suffix, prefix or code is a DIFFERENT customer, so report it as a near match in a separate
-    sentence, never as the one asked about, and never its figures as theirs or added to theirs.
-    One call.
+    Whether billing has a customer of exactly this name (or external id, or email), and their ids. ONE row
+    per such customer with exactName true, or ONE row saying NO CUSTOMER has it: then billing has nothing on
+    them, and the answer is none. For their invoices use LagoCustomerInvoices and for their plan or renewal
+    LagoCustomerSubscriptions, which take the name directly and need no lookup first. similar: true also
+    lists customers with similar names, in the column similarCustomer: use it only when the question gives
+    part of a name or may have mistyped it, to ask the person which they meant. Every one is a DIFFERENT
+    customer, and their figures are never the asked one's.
   finder: true
   synonyms: [client, account]
   outputLabel: FoundCustomerRow
@@ -98,41 +132,76 @@
     name:
       type: string
       required: true
-      description: "A customer's name, a fragment of it, an external id or an email. Matched as a case-insensitive substring of name, legal name, external id and email. When a candidate is named exactly this (exactName true, the first row), answer for that customer alone."
+      description: "The customer's name with EVERY word the question gives it, or their exact external id or email address. 'Acme Foods AB' and 'Acme Foods' are two customers: never shorten the name or drop AB, Ltd, Inc, GmbH or Group. Capitals, spaces and punctuation do not matter."
+    similar:
+      type: boolean
+      default: false
+      description: "true: also list customers whose name contains this one or shares a word with it. They are other customers."
     limit:
       type: int
-      default: 50
-      description: "Maximum candidates, nearest first."
+      default: 20
+      description: "Maximum similar names, nearest first; the first row says how many there are."
   cypher: |
-    MATCH (s:LagoCustomerSearch {term: $name})-[:FINDS]->(c:BillingCustomer)
-    RETURN c.name AS customer, c.externalId AS customerExternalId, c.legalName AS legalName,
-           c.url AS website, c.email AS email, c.name = $name OR c.externalId = $name AS exactName
-    ORDER BY exactName DESC,
-             CASE WHEN toLower(coalesce(customer, '')) CONTAINS toLower($name) THEN 0 ELSE 1 END,
-             abs(size(coalesce(customer, '')) - size($name)),
-             CASE WHEN toLower(coalesce(customer, '')) STARTS WITH toLower($name) THEN 0 ELSE 1 END,
-             customer, customerExternalId
-    LIMIT $limit
+    WITH trim($name) AS asked, [w IN split(reduce(text = '', ch IN split($name, '') |
+                                       text + CASE WHEN ch =~ '[\\p{L}\\p{N}_]' THEN ch ELSE ' ' END), ' ') WHERE w <> ''] AS words
+    WITH CASE WHEN size(words) = 0 OR (asked =~ '.*[@0-9].*' AND NOT asked CONTAINS ' ') THEN asked
+              ELSE reduce(best = '', w IN words[0..2] | CASE WHEN size(w) > size(best) THEN w ELSE best END) END AS term
+    UNWIND [term] + (CASE WHEN $similar THEN [w IN split(trim($name), ' ') WHERE size(w) > 2 AND w <> term] ELSE [] END) AS t
+    OPTIONAL MATCH (:LagoCustomerSearch {term: t})-[:FINDS]->(c:BillingCustomer)
+    WITH collect(DISTINCT c) AS read
+    WITH read, [c IN read WHERE reduce(text = '', ch IN split(toLower(c.name), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+                                = reduce(text = '', ch IN split(toLower($name), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+                             OR c.externalId = trim($name)
+                             OR ($name CONTAINS '@' AND toLower(trim($name)) IN [m IN split(toLower(coalesce(c.email, '')), ',') | trim(m)])] AS exact
+    WITH exact, [c IN read WHERE $similar AND NOT c IN exact | c.name] AS similar
+    UNWIND (CASE WHEN size(exact) > 0
+                 THEN [c IN exact | {rank: 0, customer: c.name, id: c.externalId, legalName: c.legalName, website: c.url, email: c.email,
+                         note: '"' + c.name + '" only. If the question names it with any other word (AB, Ltd, Inc, GmbH, Group), that is another customer: look up the whole name.'}]
+                 ELSE [{rank: 0, note: 'NO CUSTOMER NAMED "' + $name + '" in billing: it has no invoices and no subscriptions. Do not answer with another customer, however similar the name. (Only if this result is marked partial: Lago was not fully read, so ask again.)'
+                         + (CASE WHEN $similar THEN ' Similar names found, to ask the person about and not to answer with: ' + toString(size(similar)) + '.' ELSE ' To help with part of a name, or a mistyped one, similar: true lists similar names to ask the person about.' END)}] END)
+           + [n IN similar | {rank: 1, similar: n, note: 'A different customer, not "' + $name + '".',
+                              shared: size([w IN split(toLower($name), ' ') WHERE w IN split(toLower(n), ' ')]),
+                              away: abs(size(n) - size($name))}] AS row
+    WITH DISTINCT row
+    ORDER BY row.rank, row.shared DESC, row.away, row.similar, row.customer, row.id
+    LIMIT $limit + 1
+    RETURN $name AS askedFor, row.note AS note, row.id IS NOT NULL AS exactName, row.customer AS customer, row.id AS customerExternalId,
+           row.legalName AS legalName, row.website AS website, row.email AS email,
+           row.similar AS similarCustomer
 
+# The invoice search finds a superset (a word of the name, in the number or in the customer's names, id and
+# email) in one call; the WHERE keeps the customer meant. Every status of their invoices is read, so a
+# filter that leaves nothing can say what was left out instead of reading as "no such customer".
 - name: LagoCustomerInvoices
   description: >-
-    One customer's invoices, by exact name or external id, newest first. One source call per
-    200 of their invoices, whatever the size of the book. THE answer for "what does <customer> owe",
-    "show <customer>'s invoices", "<customer>'s last invoice", "has <customer> paid". The name
-    is matched EXACTLY: a near name is a different customer, and no rows for this name is the
-    answer. paymentStatus 'unpaid' means pending or failed. Several customers can share a name: the
-    customer columns say which. issuedOn is Lago's issue date.
+    One customer's invoices from their NAME or external id, newest first, or a row saying there are
+    none. Answers "what does <customer> owe", "show <customer>'s invoices", "<customer>'s last
+    invoice", "has <customer> paid". Give the name exactly as the question does, every word of it.
+    `invoices` is how many match; `stillOwed` is what those in the row's currency owe together. Some
+    customers are invoiced in two currencies: give one figure for each, never their sum. When
+    nobody of that name has been invoiced, or none of their invoices matches, ONE row comes back with
+    invoices 0 and a note saying which: that is the answer, and a similarly named customer's invoices never
+    are. paymentStatus 'unpaid' means pending or failed, due or not; `overdue` is computed from the due
+    date as of the day in `asOf` (today unless given), not Lago's own flag, which lags.
+    Finalized invoices unless invoiceStatus says otherwise. Two customers of one name both come back, told
+    apart by customerExternalId. One source call per 200 invoices found. issuedOn is Lago's issue date.
   synonyms: [bill, receivable, client]
   outputLabel: CustomerInvoiceRow
   params:
     customer:
       type: string
       required: true
-      description: "The customer: their exact name as invoices are made out to them, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first."
+      description: "The customer's name with EVERY word the question gives it, or their exact external id. 'Acme Foods AB' and 'Acme Foods' are two customers: never shorten the name or drop AB, Ltd, Inc, GmbH or Group. Capitals, spaces and punctuation do not matter."
     paymentStatus:
       type: string
       default: ""
-      description: "Only this payment status: pending, succeeded, failed, or unpaid (pending or failed). Empty = every invoice."
+      choices: ["", unpaid, pending, failed, succeeded]
+      description: "Only this payment status: pending, failed, unpaid (pending or failed) or succeeded (paid). Empty = every one."
+    invoiceStatus:
+      type: string
+      default: finalized
+      choices: [finalized, draft, voided, failed, pending, all]
+      description: "finalized (the default): real bills. draft: not issued yet. voided: cancelled. failed or pending: Lago could not raise them yet. all: every one; the invoiceStatus column tells them apart. Nothing is owed on one that is not finalized."
     issuedFrom:
       type: string
       default: ""
@@ -141,80 +210,118 @@
       type: string
       default: ""
       description: "Only invoices Lago issued on or before this day, YYYY-MM-DD, inclusive. Empty = no upper bound."
+    asOf:
+      type: string
+      default: ""
+      description: "The day to judge overdue by, YYYY-MM-DD: past due BEFORE it. Empty = today, which the asOf column then shows. Pass the question's own 'today' when it names one."
     limit:
       type: int
       default: 200
-      description: "Maximum invoices."
-  # The invoice search finds a superset (substring, case ignored, over the number and the
-  # customer's names, external id and email) in one call; the WHERE keeps the customer meant.
+      description: "Maximum invoices returned per customer; `invoices` counts them all."
   cypher: |
-    MATCH (:LagoInvoiceSearch {term: $customer})-[:FINDS]->(i:BillingInvoice)
-    WITH i, i.customerName AS customerName, i.customerExternalId AS customerExternalId
-    WHERE (customerName = $customer OR customerExternalId = $customer)
-      AND ($paymentStatus = ''
-           OR i.paymentStatus = $paymentStatus
-           OR ($paymentStatus = 'unpaid' AND i.paymentStatus <> 'succeeded'))
-      AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
-      AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
-    RETURN customerName AS customer, customerExternalId, i.number AS invoice,
-           i.paymentStatus AS paymentStatus, i.overdue AS overdue, i.amount AS amount,
-           i.amountDue AS amountDue, i.currency AS currency, i.invoiceType AS invoiceType,
-           i.issuedOn AS issuedOn, i.dueOn AS dueOn, i.sourceUrl AS sourceUrl
-    ORDER BY issuedOn DESC, invoice DESC
-    LIMIT $limit
+    WITH trim($customer) AS asked, [w IN split(reduce(text = '', ch IN split($customer, '') |
+                                       text + CASE WHEN ch =~ '[\\p{L}\\p{N}_]' THEN ch ELSE ' ' END), ' ') WHERE w <> ''] AS words
+    WITH CASE WHEN size(words) = 0 OR (asked =~ '.*[@0-9].*' AND NOT asked CONTAINS ' ') THEN asked
+              ELSE reduce(best = '', w IN words[0..2] | CASE WHEN size(w) > size(best) THEN w ELSE best END) END AS term
+    OPTIONAL MATCH (:LagoInvoiceSearch {term: term})-[:FINDS]->(i:BillingInvoice)
+    WHERE reduce(text = '', ch IN split(toLower(i.customerName), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+            = reduce(text = '', ch IN split(toLower($customer), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+       OR i.customerExternalId = trim($customer)
+    WITH i ORDER BY i.issuedOn DESC, i.number DESC
+    WITH i.customerName AS customer, i.customerExternalId AS customerExternalId, collect(i) AS every,
+         CASE WHEN $asOf = '' THEN toString(date()) ELSE toString(date($asOf)) END AS asOf
+    WITH customer, customerExternalId, every, asOf,
+         [i IN every WHERE ($invoiceStatus = 'all' OR i.invoiceStatus = $invoiceStatus)
+                       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus
+                            OR ($paymentStatus = 'unpaid' AND i.paymentStatus <> 'succeeded'))
+                       AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
+                       AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)] AS kept
+    WITH customer, customerExternalId, asOf, kept, size(every) - size(kept) AS leftOut
+    // The words are built inside the row: a RETURN expression is printed back to the caller, and every
+    // answer would then carry the text of every other one.
+    UNWIND CASE WHEN size(kept) > 0
+                THEN [i IN kept[0..$limit] | {number: i.number, invoiceStatus: i.invoiceStatus, paymentStatus: i.paymentStatus,
+                        overdue: i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded' AND i.dueOn < asOf,
+                        amount: i.amount, amountDue: i.amountDue, currency: i.currency, invoiceType: i.invoiceType,
+                        owed: reduce(owed = 0, x IN kept | owed + CASE WHEN x.currency = i.currency THEN x.amountDueCents ELSE 0 END) / 100.0,
+                        issuedOn: i.issuedOn, dueOn: i.dueOn, url: i.sourceUrl,
+                        note: 'Invoices of exactly "' + customer + '" only. If the question names it with any other word or suffix (AB, Ltd, Inc, GmbH, Group), these belong to another customer.' + (CASE WHEN leftOut > 0 THEN ' Their other invoices, left out by the filters asked for or the default invoiceStatus: ' + toString(leftOut) + '.' ELSE '' END)}]
+                WHEN customer IS NULL THEN [{note: 'NO INVOICE is made out to "' + $customer + '": billing has nothing owed, paid or issued under that name. Do not answer with another customer, however similar the name. (Only if this result is marked partial: Lago was not fully read, so ask again.) To help with part of a name, or a mistyped one, LagoFindCustomer with similar: true lists similar names to ask the person about.'}]
+                ELSE [{note: '"' + customer + '" has no invoice that matches what was asked. Their other invoices, left out by the filters: ' + toString(leftOut) + '.'}] END AS row
+    RETURN $customer AS askedFor, row.note AS note, customer, customerExternalId, size(kept) AS invoices,
+           coalesce(row.owed, 0) AS stillOwed, row.currency AS currency,
+           row.number AS invoice, row.invoiceStatus AS invoiceStatus, row.paymentStatus AS paymentStatus,
+           row.overdue AS overdue, row.amount AS amount, row.amountDue AS amountDue, row.invoiceType AS invoiceType,
+           row.issuedOn AS issuedOn, row.dueOn AS dueOn, asOf, row.url AS sourceUrl
+    ORDER BY customer, customerExternalId, issuedOn DESC, invoice DESC
 
 - name: LagoInvoicesIssued
   description: >-
-    Invoices Lago issued between two days, inclusive, newest first. The window, currency,
-    payment status and type are all sent to Lago, so a month costs that month's pages. THE answer
-    for "invoices issued in October", "what did we bill last week", "failed invoices this quarter".
-    The dates are LAGO'S issue dates; an invoice migrated from another system carries its own in
-    metadata (see LagoInvoiceMetadata).
+    Invoices Lago issued between two days, both included, newest first, up to `limit`. The window,
+    currency, statuses and type are all sent to Lago, so a month costs that month's pages. Answers
+    "invoices issued in October", "what did we bill last week", "failed invoices this quarter".
+    Finalized invoices (real bills) unless invoiceStatus says otherwise. invoicesInAll on every row is how
+    many match altogether: when it is more than the rows returned the list is cut, so never total the rows;
+    for totals use LagoPaymentStatusCounts over the same window. The dates are LAGO'S issue dates; an
+    invoice migrated from another system carries its own in metadata (see LagoInvoiceMetadata).
   outputLabel: IssuedInvoiceRow
   params:
     issuedFrom:
-      type: string
+      type: date
       required: true
       description: "First day of the window, YYYY-MM-DD. Required."
     issuedTo:
-      type: string
+      type: date
       required: true
       description: "Last day of the window, YYYY-MM-DD, inclusive. Required; the same day as issuedFrom for one day."
     paymentStatus:
       type: string
       default: ""
+      choices: ["", pending, succeeded, failed]
       description: "Only this payment status: pending, succeeded or failed (sent to Lago). Empty = all."
+    invoiceStatus:
+      type: string
+      default: finalized
+      choices: [finalized, draft, voided, failed, pending, all]
+      description: "finalized (the default): real bills. draft: not issued yet. voided: cancelled. failed or pending: Lago could not raise them yet. all: every one; the invoiceStatus column tells them apart. Nothing is owed on one that is not finalized."
     currency:
       type: string
       default: ""
-      description: "Only this ISO 4217 currency (sent to Lago). Empty = all."
+      description: "Only this ISO 4217 currency, in capitals (sent to Lago). Empty = all."
     invoiceType:
       type: string
       default: ""
+      choices: ["", subscription, one_off, add_on, credit, advance_charges, progressive_billing]
       description: "Only this kind: subscription, one_off, add_on, credit, advance_charges or progressive_billing (sent to Lago). Empty = all."
     limit:
       type: int
       default: 500
-      description: "Maximum invoices."
+      description: "Maximum invoices returned; invoicesInAll counts them all."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
     WHERE i.issuedOn >= $issuedFrom AND i.issuedOn <= $issuedTo
+      AND ($invoiceStatus = 'all' OR i.invoiceStatus = $invoiceStatus)
       AND ($paymentStatus = '' OR i.paymentStatus = $paymentStatus)
       AND ($currency = '' OR i.currency = $currency)
       AND ($invoiceType = '' OR i.invoiceType = $invoiceType)
+    WITH i ORDER BY i.issuedOn DESC, i.number DESC
+    WITH collect(i) AS issued
+    UNWIND issued[0..$limit] AS i
     RETURN i.number AS invoice, i.customerName AS customer, i.customerExternalId AS customerExternalId,
-           i.invoiceType AS invoiceType, i.paymentStatus AS paymentStatus, i.amount AS amount,
-           i.amountDue AS amountDue, i.currency AS currency, i.issuedOn AS issuedOn, i.dueOn AS dueOn,
-           i.sourceUrl AS sourceUrl
-    ORDER BY issuedOn DESC, invoice DESC
-    LIMIT $limit
+           i.invoiceType AS invoiceType, i.invoiceStatus AS invoiceStatus, i.paymentStatus AS paymentStatus,
+           i.amount AS amount, i.amountDue AS amountDue, i.currency AS currency, i.issuedOn AS issuedOn,
+           i.dueOn AS dueOn, i.sourceUrl AS sourceUrl, size(issued) AS invoicesInAll
 
 - name: LagoReceivablesByCustomer
   description: >-
-    What each customer owes, most first, per currency. Unpaid invoices counted and summed per
-    customer and currency, with how many of them have FAILED collection. THE answer for "which customers owe the
-    most" and "who has failed payments". A customer absent from this list owes nothing — that is an
-    answer. Billing ONLY: a question that also mentions support cases, deals or the CRM is an
+    What each customer owes, most first, per currency, up to `limit` rows. Unpaid bills (finalized,
+    pending or failed, INCLUDING those not due yet) counted and summed per customer and currency, with
+    how many of them have FAILED collection. Answers "which customers owe the most" and "who has
+    failed payments". rowsInAll on every row is how many there are altogether, one per customer and
+    currency, and customersInAll how many customers owe anything: a customer not listed may be past the limit, so absence here is not "owes nothing" (for one customer use LagoCustomerInvoices).
+    tiedButNotListed is how many unlisted rows owe as much as the last one listed: when it is not 0, say
+    that the list's end is a tie. Most is by the number, whatever the currency: pass currency to compare
+    amounts. Billing ONLY: a question that also mentions support cases, deals or the CRM is an
     account-level question and this view would silently drop that half of it.
   synonyms: [debtor, client]
   outputLabel: CustomerReceivableRow
@@ -222,31 +329,45 @@
     currency:
       type: string
       default: ""
-      description: "Only this ISO 4217 currency (sent to Lago). Empty = every currency, one row per customer and currency."
+      description: "Only this ISO 4217 currency, in capitals (sent to Lago). Empty = every currency, one row per customer and currency."
     limit:
       type: int
       default: 50
-      description: "Maximum rows."
+      description: "Maximum rows returned; rowsInAll counts them all."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE i.paymentStatus <> 'succeeded'
+    WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
       AND ($currency = '' OR i.currency = $currency)
-    RETURN i.customerName AS customer, i.customerExternalId AS customerExternalId,
-           i.customerUrl AS customerUrl, i.currency AS currency,
-           count(i) AS unpaidInvoices,
-           sum(CASE WHEN i.paymentStatus = 'failed' THEN 1 ELSE 0 END) AS failedInvoices,
-           sum(i.amountDue) AS amountDue
-    ORDER BY amountDue DESC
-    LIMIT $limit
+    // Summed in cents, so equal debts compare equal.
+    WITH i.customerName AS customer, i.customerExternalId AS customerExternalId, i.customerUrl AS customerUrl,
+         i.currency AS currency, count(i) AS unpaidInvoices,
+         sum(CASE WHEN i.paymentStatus = 'failed' THEN 1 ELSE 0 END) AS failedInvoices,
+         sum(i.amountDueCents) AS cents
+    ORDER BY cents DESC, customer, customerExternalId, currency
+    WITH collect({customer: customer, id: customerExternalId, url: customerUrl, currency: currency,
+                  unpaid: unpaidInvoices, failed: failedInvoices, cents: cents}) AS every,
+         count(DISTINCT customerExternalId) AS customersInAll
+    WITH every, customersInAll, last(every[0..$limit]) AS lastListed
+    UNWIND every[0..$limit] AS row
+    RETURN row.customer AS customer, row.id AS customerExternalId, row.url AS customerUrl, row.currency AS currency,
+           row.unpaid AS unpaidInvoices, row.failed AS failedInvoices, row.cents / 100.0 AS amountDue,
+           size(every) AS rowsInAll, customersInAll,
+           size([x IN every[$limit..] WHERE x.cents = lastListed.cents]) AS tiedButNotListed
 
 - name: LagoRecurringRevenue
   description: >-
-    Annual recurring revenue per customer and currency, largest first. Their ACTIVE subscriptions,
+    Annual recurring revenue per customer and currency, largest first, up to `limit`. ACTIVE
+    subscriptions only (not pending, terminated or canceled ones),
     annualized through each plan's interval (monthly x12, quarterly x4, semiannual x2, weekly x52,
-    yearly x1). THE answer for "who are our biggest customers", "ARR by customer",
-    "how much recurring revenue is at stake with <customer>". Base plan prices only: usage charges
-    and taxes are not in it. nextRenewal is the earliest day one of their subscriptions starts its
-    next period after asOf (default today), by the anniversary rule of LagoCustomerSubscriptions.
+    yearly x1). Answers "who are our biggest customers", "ARR by customer",
+    "how much recurring revenue do we have". Every row carries rowsInAll, how many there are altogether (one per
+    customer and currency), customersInAll, how many customers, and totalAnnualRecurring, the sum over ALL of them in that row's currency: quote that for a total, never a
+    sum of the rows. A customer not listed may be past the limit. tiedButNotListed is how many unlisted rows
+    equal the last one listed. Largest is by the number, whatever the currency. Base plan prices only: usage
+    charges and taxes are not in it; notAnnualized counts subscriptions whose interval could not be
+    annualized and are left out of the sum. nextRenewal is the earliest day one of their subscriptions starts
+    its next period after the day in `asOf` (today unless given), by the anniversary rule of
+    LagoCustomerSubscriptions.
     Billing ONLY — not for revenue tied to support cases or deals.
   synonyms: [mrr, client, account]
   outputLabel: CustomerRecurringRow
@@ -260,13 +381,14 @@
     asOf:
       type: string
       default: ""
-      description: "The day nextRenewal is counted from, YYYY-MM-DD: the first period start AFTER it. Empty = today."
+      description: "The day nextRenewal is counted from, YYYY-MM-DD: the first period start AFTER it. Empty = today, which the asOf column then shows. Pass the question's own 'today' when it names one."
     limit:
       type: int
       default: 50
-      description: "Maximum rows."
+      description: "Maximum rows returned; rowsInAll counts them all."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan)
+    WHERE s.status = 'active'
     WITH c, s, p, CASE WHEN $asOf = '' THEN date() ELSE date($asOf) END AS asOf,
          date(substring(s.subscriptionAt, 0, 10)) AS startDay,
          CASE p.interval WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 WHEN 'semiannual' THEN 6
@@ -280,24 +402,30 @@
     WITH c, s, p, asOf, startDay, months, periodsPerYear, anchor,
          CASE WHEN months IS NOT NULL THEN ((asOf.year - anchor.year) * 12 + asOf.month - anchor.month) / months
               WHEN p.interval = 'weekly' THEN duration.inDays(anchor, asOf).days / 7 END AS k
-    WITH c, s, p, periodsPerYear,
+    WITH c, s, p, asOf, periodsPerYear,
          head([d IN CASE WHEN k IS NULL THEN []
                          ELSE [i IN range(CASE WHEN k < 1 THEN 0 ELSE k - 1 END, CASE WHEN k < 1 THEN 1 ELSE k + 1 END) |
                                CASE WHEN months IS NULL THEN anchor + duration({days: 7 * i})
                                     ELSE anchor + duration({months: months * i}) END] END
                WHERE d > asOf AND d > startDay]) AS nextStart
-    WITH c, s, p, periodsPerYear,
+    WITH c, s, p, asOf, periodsPerYear,
          CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
               ELSE toString(nextStart) END AS renewsOn
-    RETURN c.name AS customer, c.externalId AS customerExternalId, c.url AS customerUrl,
-           s.currency AS currency, count(s) AS activeSubscriptions,
-           collect(DISTINCT p.name) AS plans,
-           sum(s.amount * periodsPerYear) AS annualRecurring,
-           sum(s.amount * periodsPerYear) / 12.0 AS monthlyRecurring,
-           sum(CASE WHEN periodsPerYear IS NULL THEN 1 ELSE 0 END) AS notAnnualized,
-           min(renewsOn) AS nextRenewal
-    ORDER BY annualRecurring DESC
-    LIMIT $limit
+    WITH c.name AS customer, c.externalId AS id, c.url AS url, s.currency AS currency, asOf,
+         count(s) AS subscriptions, collect(DISTINCT p.name) AS plans, sum(s.amountCents * periodsPerYear) AS cents,
+         sum(CASE WHEN periodsPerYear IS NULL THEN 1 ELSE 0 END) AS notAnnualized, min(renewsOn) AS nextRenewal
+    ORDER BY cents DESC, customer, id, currency
+    WITH collect({customer: customer, id: id, url: url, currency: currency, asOf: toString(asOf), subscriptions: subscriptions,
+                  plans: plans, cents: cents, notAnnualized: notAnnualized, nextRenewal: nextRenewal}) AS every,
+         count(DISTINCT id) AS customersInAll
+    WITH every, customersInAll, last(every[0..$limit]) AS lastListed
+    UNWIND every[0..$limit] AS row
+    RETURN row.customer AS customer, row.id AS customerExternalId, row.url AS customerUrl, row.currency AS currency,
+           row.subscriptions AS activeSubscriptions, row.plans AS plans, row.cents / 100.0 AS annualRecurring,
+           row.cents / 1200.0 AS monthlyRecurring, row.notAnnualized AS notAnnualized, row.nextRenewal AS nextRenewal,
+           row.asOf AS asOf, size(every) AS rowsInAll, customersInAll,
+           reduce(t = 0, x IN every | t + CASE WHEN x.currency = row.currency THEN x.cents ELSE 0 END) / 100.0 AS totalAnnualRecurring,
+           size([x IN every[$limit..] WHERE x.cents = lastListed.cents]) AS tiedButNotListed
 
 # One customer's subscriptions, every status, each with its plan's NAME: a subscription carries only
 # its plan's code, and its own name (`product`) is what its invoices print, which can read like a
@@ -313,77 +441,101 @@
 # the period asOf falls in. LagoRecurringRevenue applies the same rule; keep the two in step.
 - name: LagoCustomerSubscriptions
   description: >-
-    One customer's subscriptions in every status, by exact name or external id: plan name and code,
-    status, start, the billing period as of a day and the next renewal after it, price per period
-    and currency. THE answer for "what plan is <customer> on", "does <customer> have a
-    subscription", "when does <customer> renew (as of <day>)", "did <customer> cancel". renewsOn is
-    the day the NEXT period starts after asOf (default today), by the anniversary rule; periodStart
-    and periodEnd are the period asOf is in, both inclusive days. plan is the plan's name; product is
-    what the subscription's invoices print, not the plan. A near name is a different customer, and
-    no rows for this name is the answer. A few calls: the search, their subscriptions, and each plan
-    (cached an hour).
+    One customer's plan, subscriptions and renewal from their NAME or external id, or a row saying none.
+    Every status, active first: plan name and code, status, start, the billing period as of a day and the
+    next renewal after it, price per period and currency. Answers "what plan is <customer> on", "does
+    <customer> have a subscription", "when does <customer> renew (as of <day>)", "did <customer> cancel".
+    Give the name exactly as the question does, every word of it. When billing has no such customer, or they
+    have no such subscription, ONE row comes back with subscriptions 0 and a note saying which: that is the
+    answer, and a similarly named customer's never is. renewsOn is the day the NEXT period starts after
+    `asOf` (today unless given), by the anniversary rule; periodStart and periodEnd are the period asOf is
+    in, both inclusive days. plan is the plan's name; product is what the subscription's invoices print, not
+    the plan. Two customers of one name both come back, told apart by customerExternalId.
   synonyms: [contract, client]
   outputLabel: CustomerSubscriptionRow
   params:
     customer:
       type: string
       required: true
-      description: "The customer: their exact name, or their exact external id. Required. A name differing by a legal suffix, prefix or code is a DIFFERENT customer: never report a near-named customer's figures as this one's. No row for an exact name means this customer has none, and that is the answer; when an exact record exists, answer for it alone, and never add a near name's figures to it. To find a customer from a fragment run LagoFindCustomer, which returns names and ids only, the exact match first."
+      description: "The customer's name with EVERY word the question gives it, or their exact external id. 'Acme Foods AB' and 'Acme Foods' are two customers: never shorten the name or drop AB, Ltd, Inc, GmbH or Group. Capitals, spaces and punctuation do not matter."
     status:
       type: string
       default: ""
-      description: "Only this status, Lago's word exactly: active, pending, incomplete, terminated or canceled. Empty = every status."
+      choices: ["", active, pending, incomplete, terminated, canceled]
+      description: "Only this status: active (bills now), pending (starts later), incomplete, terminated (ended) or canceled (never started). Empty = every status."
     asOf:
       type: string
       default: ""
-      description: "The day the question is asked as of, YYYY-MM-DD: renewsOn is the first period start AFTER it, and periodStart/periodEnd the period it falls in. Empty = today. Pass the question's own 'today' when it names one."
+      description: "The day the question is asked as of, YYYY-MM-DD: renewsOn is the first period start AFTER it, and periodStart/periodEnd the period it falls in. Empty = today, which the asOf column then shows. Pass the question's own 'today' when it names one."
   # The search finds a superset; the WHERE keeps exactly the customer asked about. Their subscriptions
   # in every status are one call (read whole), and each plan is a lookup cached for an hour. The
   # periods are three candidates around asOf: k is how many whole intervals separate the anchor's
   # month (or week) from asOf's, and the true period start is k-1 or k, the renewal k or k+1.
   cypher: |
-    MATCH (q:LagoCustomerSearch {term: $customer})-[:FINDS]->(c:BillingCustomer)
-    WHERE c.name = $customer OR c.externalId = $customer
-    MATCH (c)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
+    WITH trim($customer) AS asked, [w IN split(reduce(text = '', ch IN split($customer, '') |
+                                       text + CASE WHEN ch =~ '[\\p{L}\\p{N}_]' THEN ch ELSE ' ' END), ' ') WHERE w <> ''] AS words
+    WITH CASE WHEN size(words) = 0 OR (asked =~ '.*[@0-9].*' AND NOT asked CONTAINS ' ') THEN asked
+              ELSE reduce(best = '', w IN words[0..2] | CASE WHEN size(w) > size(best) THEN w ELSE best END) END AS term
+    OPTIONAL MATCH (:LagoCustomerSearch {term: term})-[:FINDS]->(c:BillingCustomer)
+    WHERE reduce(text = '', ch IN split(toLower(c.name), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+            = reduce(text = '', ch IN split(toLower($customer), '') | CASE WHEN ch =~ '[\\p{L}\\p{N}]' THEN text + ch ELSE text END)
+       OR c.externalId = trim($customer)
+    // The customer found is pinned again by its id: walked straight on from `c`, the host cannot apply the
+    // name rule above before the hop, and reads every subscription on the books to answer for one customer.
+    WITH DISTINCT c.name AS customer, c.externalId AS customerExternalId
+    OPTIONAL MATCH (k:LagoCustomer {externalId: customerExternalId})-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)
     WHERE ($status = '' OR s.status = $status)
     OPTIONAL MATCH (s)-[:ON_PLAN]->(p:BillingPlan)
-    WITH c, s, p, CASE WHEN $asOf = '' THEN date() ELSE date($asOf) END AS asOf,
+    WITH customer, customerExternalId, s, p, CASE WHEN $asOf = '' THEN date() ELSE date($asOf) END AS asOf,
          date(substring(s.subscriptionAt, 0, 10)) AS startDay,
          CASE p.interval WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 WHEN 'semiannual' THEN 6
                          WHEN 'yearly' THEN 12 END AS months
-    WITH c, s, p, asOf, startDay, months,
+    WITH customer, customerExternalId, s, p, asOf, startDay, months,
          CASE WHEN s.billingTime <> 'calendar' THEN startDay
               WHEN p.interval = 'weekly' THEN date('1970-01-05')
               ELSE date({year: startDay.year, month: 1, day: 1}) END AS anchor
-    WITH c, s, p, asOf, startDay, months, anchor,
+    WITH customer, customerExternalId, s, p, asOf, startDay, months, anchor,
          CASE WHEN months IS NOT NULL THEN ((asOf.year - anchor.year) * 12 + asOf.month - anchor.month) / months
               WHEN p.interval = 'weekly' THEN duration.inDays(anchor, asOf).days / 7 END AS k
-    WITH c, s, p, asOf, startDay,
+    WITH customer, customerExternalId, s, p, asOf, startDay,
          CASE WHEN k IS NULL OR s.status <> 'active' THEN []
               ELSE [i IN range(CASE WHEN k < 1 THEN 0 ELSE k - 1 END, CASE WHEN k < 1 THEN 1 ELSE k + 1 END) |
                     CASE WHEN months IS NULL THEN anchor + duration({days: 7 * i})
                          ELSE anchor + duration({months: months * i}) END] END AS starts
-    WITH c, s, p, asOf, startDay, starts,
+    WITH customer, customerExternalId, s, p, asOf, startDay, starts,
          [d IN starts WHERE d > asOf AND d > startDay] AS ahead,
          [d IN starts WHERE d <= asOf AND d >= startDay] AS begun
-    WITH c, s, p, asOf, head(ahead) AS nextStart,
+    WITH customer, customerExternalId, s, p, asOf, head(ahead) AS nextStart,
          CASE WHEN size(starts) = 0 OR asOf < startDay THEN null ELSE coalesce(last(begun), startDay) END AS currentStart
-    RETURN c.name AS customer, c.externalId AS customerExternalId, s.externalId AS subscription,
-           p.name AS plan, s.planCode AS planCode, p.interval AS interval, s.product AS product,
-           s.status AS status, s.subscriptionAt AS startedOn, toString(asOf) AS asOf,
-           toString(currentStart) AS periodStart,
-           CASE WHEN currentStart IS NULL THEN null ELSE toString(nextStart - duration({days: 1})) END AS periodEnd,
-           CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
-                ELSE toString(nextStart) END AS renewsOn,
-           s.endingOn AS endingOn, s.terminatedOn AS terminatedOn, s.canceledOn AS canceledOn,
-           s.amount AS amountPerPeriod, s.currency AS currency
+    WITH customer, customerExternalId, s, p, asOf, currentStart, nextStart
     ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 WHEN 'incomplete' THEN 2 ELSE 3 END,
-             startedOn DESC, subscription
+             s.subscriptionAt DESC, s.externalId
+    WITH customer, customerExternalId, toString(asOf) AS asOf,
+         collect(CASE WHEN s IS NULL THEN null ELSE
+           {subscription: s.externalId, plan: p.name, planCode: s.planCode, interval: p.interval, product: s.product,
+            status: s.status, startedOn: s.subscriptionAt, periodStart: toString(currentStart),
+            periodEnd: CASE WHEN currentStart IS NULL THEN null ELSE toString(nextStart - duration({days: 1})) END,
+            renewsOn: CASE WHEN s.endingOn IS NOT NULL AND toString(nextStart) > substring(s.endingOn, 0, 10) THEN null
+                           ELSE toString(nextStart) END,
+            endingOn: s.endingOn, terminatedOn: s.terminatedOn, canceledOn: s.canceledOn, amount: s.amount, currency: s.currency,
+            note: 'Subscriptions of exactly "' + customer + '" only. If the question names it with any other word or suffix (AB, Ltd, Inc, GmbH, Group), these belong to another customer.'} END) AS found
+    // A customer with none, and a name with no customer, still get a row: the one that says so.
+    UNWIND CASE WHEN size(found) > 0 THEN found
+                WHEN customer IS NULL THEN [{note: 'NO CUSTOMER NAMED "' + $customer + '" in billing: it has no subscription, plan or renewal. Do not answer with another customer, however similar the name. (Only if this result is marked partial: Lago was not fully read, so ask again.) To help with part of a name, or a mistyped one, LagoFindCustomer with similar: true lists similar names to ask the person about.'}]
+                ELSE [{note: '"' + customer + '" is a customer and has no ' + $status + (CASE $status WHEN '' THEN '' ELSE ' ' END) + 'subscription.'}] END AS row
+    RETURN $customer AS askedFor, row.note AS note, customer, customerExternalId, size(found) AS subscriptions,
+           row.subscription AS subscription, row.plan AS plan, row.planCode AS planCode, row.interval AS interval,
+           row.product AS product, row.status AS status, row.startedOn AS startedOn, asOf,
+           row.periodStart AS periodStart, row.periodEnd AS periodEnd, row.renewsOn AS renewsOn,
+           row.endingOn AS endingOn, row.terminatedOn AS terminatedOn, row.canceledOn AS canceledOn,
+           row.amount AS amountPerPeriod, row.currency AS currency
 
 - name: LagoSubscriptionsByStatus
   description: >-
-    Subscriptions in one status, most recently ended or started first, each with its customer's
-    name and its plan's name. THE answer for "which subscriptions were terminated / churned" (status
+    Subscriptions in one status, most recently ended or started first, up to `limit`. Each with its
+    customer's name and its plan's name. subscriptionsInAll on every row is how many there are altogether:
+    when it is more than the rows returned the list is cut. Only the status asked for, TERMINATED unless
+    another is given; no rows means no subscription is in it. Answers "which subscriptions were terminated / churned" (status
     terminated), "what starts soon" (pending), "canceled before they started" (canceled). The status
     is sent to Lago, so only that status is read. For ONE customer's subscriptions use
     LagoCustomerSubscriptions.
@@ -393,17 +545,18 @@
     status:
       type: string
       default: "terminated"
-      description: "Lago's status word, exactly: active, pending, incomplete, terminated (ran, then ended — churn) or canceled (stopped before it started)."
+      choices: [active, pending, incomplete, terminated, canceled]
+      description: "The status: active, pending, incomplete, terminated (ran, then ended — churn) or canceled (stopped before it started)."
     limit:
       type: int
       default: 200
-      description: "Maximum subscriptions."
+      description: "Maximum subscriptions returned; subscriptionsInAll counts them all."
   # Names, staged: the subscriptions in the status are read first, then their customers in one read
   # of the customer book (cached ten minutes) matched by external id, then each plan by code. Matched
   # as one pattern, subscriptions times customers exceeds the engine's match budget on a book of
   # thousands; staged, the customer book is read once whatever the number of subscriptions.
   cypher: |
-    MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
+    MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)
     WHERE s.status = $status
     WITH b, collect(s) AS subs, collect(DISTINCT s.customerExternalId) AS ids
     OPTIONAL MATCH (b)-[:HAS_CUSTOMER]->(c:BillingCustomer)
@@ -411,21 +564,26 @@
     WITH subs, collect(c) AS customers
     UNWIND subs AS s
     OPTIONAL MATCH (s)-[:ON_PLAN]->(p:BillingPlan)
-    RETURN head([c IN customers WHERE c.externalId = s.customerExternalId | c.name]) AS customer,
-           s.customerExternalId AS customerExternalId, s.externalId AS subscription,
+    WITH s, p, size(subs) AS subscriptionsInAll,
+         head([c IN customers WHERE c.externalId = s.customerExternalId | c.name]) AS customer
+    ORDER BY coalesce(s.terminatedOn, s.canceledOn, s.startedOn, s.subscriptionAt) DESC, s.externalId
+    LIMIT $limit
+    RETURN customer, s.customerExternalId AS customerExternalId, s.externalId AS subscription,
            p.name AS plan, s.product AS product, s.planCode AS planCode, s.status AS status,
            s.amount AS amountPerPeriod, s.currency AS currency, s.subscriptionAt AS subscriptionAt,
            s.startedOn AS startedOn, s.terminatedOn AS terminatedOn, s.canceledOn AS canceledOn,
-           s.cancellationReason AS cancellationReason
-    ORDER BY coalesce(terminatedOn, canceledOn, startedOn, subscriptionAt) DESC
-    LIMIT $limit
+           s.cancellationReason AS cancellationReason, subscriptionsInAll
 
 - name: LagoPaymentStatusCounts
   description: >-
-    Invoice counts and totals per payment status and currency. Optionally within a window of
-    Lago's issue dates. THE answer for "how is collection going" and
-    the figure to reconcile this realm against Lago with. Totals are never added across currencies:
-    one row per status and currency.
+    Invoice counts and totals per payment status and currency, over the whole book. Optionally within a
+    window of Lago's issue dates. Answers "how much are we owed in total", "how many invoices are
+    unpaid" and "how is collection going", and the figure to reconcile this realm against Lago with. Unpaid
+    is pending plus failed, and includes invoices not due yet: overdueInvoices and overdueAmount are the part
+    past due as of the day in `asOf`, computed from the due date (Lago's own overdue flag differs, lagging
+    days behind). "How much is overdue" is their sum over pending and failed, per currency. Finalized invoices only: drafts and voided
+    ones are not bills and are left out. Totals are never added across currencies: one row per status and
+    currency.
   synonyms: [receivable]
   outputLabel: PaymentStatusCountRow
   params:
@@ -441,19 +599,27 @@
       type: string
       default: ""
       description: "Only this ISO 4217 currency (sent to Lago). Empty = every currency."
+    asOf:
+      type: string
+      default: ""
+      description: "The day to judge overdue by, YYYY-MM-DD: past due BEFORE it. Empty = today, which the asOf column then shows. Pass the question's own 'today' when it names one."
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-    WHERE ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
+    WHERE i.invoiceStatus = 'finalized'
+      AND ($issuedFrom = '' OR i.issuedOn >= $issuedFrom)
       AND ($issuedTo = '' OR i.issuedOn <= $issuedTo)
       AND ($currency = '' OR i.currency = $currency)
+    WITH i, CASE WHEN $asOf = '' THEN toString(date()) ELSE toString(date($asOf)) END AS asOf
     RETURN i.paymentStatus AS paymentStatus, i.currency AS currency, count(i) AS invoices,
-           sum(i.amount) AS totalAmount, sum(i.amountDue) AS amountDue
-    ORDER BY invoices DESC
+           sum(i.amount) AS totalAmount, sum(i.amountDue) AS amountDue,
+           sum(CASE WHEN i.paymentStatus <> 'succeeded' AND i.dueOn < asOf THEN 1 ELSE 0 END) AS overdueInvoices,
+           sum(CASE WHEN i.paymentStatus <> 'succeeded' AND i.dueOn < asOf THEN i.amountDue ELSE 0 END) AS overdueAmount, asOf
+    ORDER BY invoices DESC, paymentStatus, currency
 
 - name: LagoCustomers
   description: >-
     Every billing customer: name, external id, website, email, currency, country. Also when Lago
-    got the record. THE answer for "who are our billing customers". Reading it also keys
+    got the record. Answers "who are our billing customers". Reading it also keys
     every one of them to the business vocabulary's CustomerAccount, which is how an account-level
     surface comes to know about a customer only billing has heard of.
   synonyms: [client]
@@ -463,13 +629,14 @@
     RETURN c.name AS customer, c.externalId AS customerExternalId, c.url AS website,
            c.email AS email, c.currency AS currency, c.country AS country,
            c.customerSince AS inLagoSince
-    ORDER BY customer
+    ORDER BY customer, customerExternalId
 
 - name: LagoPlanMix
   description: >-
     Plans by number of active subscriptions and customers, most first. One row per plan with its
-    name, code, billing interval and base price. THE
-    answer for "what plans do customers have", "which plan is most popular", "how many customers
+    name, code, billing interval and base price. Only ACTIVE subscriptions count, not pending, terminated or
+    canceled ones. Answers
+    "what plans do customers have", "which plan is most popular", "how many customers
     are on <plan>". Plans nobody is on are listed with zero.
   synonyms: [tier, pricing, product]
   outputLabel: PlanMixRow
@@ -478,8 +645,9 @@
   cypher: |
     MATCH (b:LagoBooks)-[:HAS_PLAN]->(p:LagoPlan)
     OPTIONAL MATCH (b)-[:HAS_SUBSCRIPTION]->(s:LagoSubscription)-[:ON_PLAN]->(p)
+    WHERE s.status = 'active'
     RETURN p.name AS plan, p.code AS code, p.interval AS interval, p.amount AS basePrice,
            p.currency AS currency, p.payInAdvance AS billedInAdvance,
            count(s) AS activeSubscriptions,
            count(DISTINCT s.customerExternalId) AS customers
-    ORDER BY activeSubscriptions DESC, plan
+    ORDER BY activeSubscriptions DESC, plan, code

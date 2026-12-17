@@ -133,7 +133,7 @@
       "schema": {
        "type": "string"
       },
-      "description": "draft, finalized, voided, failed or pending. A draft is not yet a bill; the realm asks for finalized."
+      "description": "EXACT: draft, finalized, voided, failed or pending. Absent means every status. A draft is not yet a bill, so a question about bills says finalized."
      },
      {
       "name": "issuing_date_from",
@@ -322,7 +322,7 @@
       "style": "form",
       "explode": true,
       "required": false,
-      "description": "Statuses to list: active, pending, canceled, terminated, incomplete. Repeated once per value; absent means active only. Only the array form works: a scalar `status=` is ignored, and an unknown status makes Lago drop the whole filter and list every status.",
+      "description": "Statuses to list: active, pending, canceled, terminated, incomplete. Repeated once per value; absent means ACTIVE only, so the realm names all five unless a query asks for fewer. Only the array form works: a scalar `status=` is ignored, and an unknown status makes Lago drop the whole filter and list every status.",
       "schema": {
        "type": "array",
        "items": {

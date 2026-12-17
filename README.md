@@ -43,20 +43,16 @@ definition of "the same account", and a realm that kept a copy of it would drift
   `LagoInvoice`, and `LagoInvoiceMetadata` (an invoice's key/values, brought with it).
 - `producers/` — the listings as doors, searches of customers and of invoices, customers by
   domain, and subscriptions / invoices by customer. Each says which of Lago's filters it sends and which it does not, and why.
-- `views/` — `LagoFindCustomer` (a name or fragment to candidate names and external ids, no
-  figures; the exact match first and flagged, then the nearest names), `LagoUnpaidInvoices`, `LagoCustomerInvoices` (one customer, by exact name or external
-  id), `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`,
-  `LagoRecurringRevenue` (annualized through each plan's interval), `LagoCustomerSubscriptions`
-  (one customer's subscriptions in every status, with each plan's name, and as of a day the period
-  it is in and the day it renews: the next period start, by the anniversary rule), `LagoSubscriptionsByStatus`
-  (with customer and plan names),
-  `LagoPaymentStatusCounts`, `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve
-  globally across realms. Views return money in **major units**, per currency. A customer
-  parameter matches the name **exactly**, always: a name that differs by a legal suffix, a prefix
-  or a code is a different customer, and no rows for the exact name is the answer. A fragment goes
-  to `LagoFindCustomer`, which returns who the candidates are and nothing they owe, so no single
-  call reports a near-named customer's figures. The `customerMatch` parameter is gone; an argument
-  for it is refused by the engine, which names the parameters the view does take.
+- `views/` — `LagoFindCustomer` (is there a customer of this name, and their ids), `LagoCustomerInvoices`
+  and `LagoCustomerSubscriptions` (one customer, from their name or external id), `LagoUnpaidInvoices`,
+  `LagoInvoicesIssued` (a window of issue dates), `LagoReceivablesByCustomer`, `LagoRecurringRevenue`
+  (annualized through each plan's interval), `LagoSubscriptionsByStatus`, `LagoPaymentStatusCounts`,
+  `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve globally across realms. Views return
+  money in **major units**, per currency.
+- `tests/accuracy.py` — every view against Lago's whole listings: exactly the right rows, and that a caller
+  is told what was left out. `tests/stub_lago.py` serves the same book with drafts, voided invoices, ended
+  subscriptions and crowded searches added, which a live book may not have and a filter is only proven by.
+  `tests/accuracy-questions.py` writes questions in plain words with their answers computed from Lago.
 - `tests/verify.sh` — ground truth from Lago itself; then what a narrow question costs (one
   customer, one day, one plan: each must reach Lago as a narrow request, read from the appliance's
   call count and, with `LAGO_CONTAINER` set, from Lago's own request log); then the traversal by
@@ -68,6 +64,33 @@ definition of "the same account", and a realm that kept a copy of it would drift
   one cannot be voided — and this realm joins an invoice to its customer by external id, so a
   leftover would rejoin the customer a reload re-creates. Reseeding from nothing is a fresh Lago:
   recreate its volumes, then load.
+
+## What an answer says about itself
+
+**Nothing is left out of sight.** No request carries a fixed filter. `HAS_SUBSCRIPTION` and `HAS_INVOICE`
+reach every status, and a query says which it means: `s.status = 'active'` for what bills now,
+`i.invoiceStatus = 'finalized'` for real bills. Both are sent to Lago, so the cost is what it was. The
+search behind `BILLED_AS` is walked to its end; it used to stop at 200 customers.
+
+**What is owed** on an invoice that is not finalized is 0 (`amountDue`), but `amount - amountPaid` is not:
+a query in the vocabulary's terms adds `i.invoiceStatus = 'finalized'` or counts drafts and voided ones.
+
+**Overdue** is computed: past `dueOn`, as of a day, and unpaid. Lago's own flag is `overdueInLago`. A daily
+job sets it, and it was false on 1,194 of 1,208 past-due unpaid invoices when this was checked.
+
+**A name** is asked for whole. Capitals, spaces and punctuation are typing and do not matter; any other
+word does, a legal suffix included: 'Acme AB' is not 'Acme'.
+
+| Asked for | The customer views answer |
+|---|---|
+| a name one customer has | that customer alone, with the name asked (`askedFor`) and their own (`customer`) on every row |
+| a customer with nothing that matches | one row, count 0, and a note saying so and how many invoices the filters left out |
+| a name nobody has | one row, count 0: `NO CUSTOMER NAMED "<name>" in billing …` (`NO INVOICE is made out to "<name>" …` for invoices). It says how to look for similar names, not whether there are any |
+| `LagoFindCustomer` with `similar: true` | that row, then similar names in their own column, `similarCustomer`, with no id |
+
+A row with count 0 carries null columns: read the count, not the number of rows. Every view that lists up to
+`limit` rows says how many there are altogether, a ranking says how many tie with its last row, and a view
+whose answer depends on the day returns that day as `asOf`.
 
 ## What is sent to Lago, and what a question costs
 
@@ -82,10 +105,10 @@ every Lago release accepts.
 | one customer by name (`LagoCustomerSearch`), then their subscriptions | `customers?search_term=`, then `subscriptions?external_customer_id=` | 2 |
 | one customer's invoices, subscriptions | `external_customer_id=` | 1 each |
 | the subscription an invoice bills (`BILLED_FOR`) | `invoices/{lago_id}`, which alone carries `subscriptions` | 1 per invoice |
-| invoices by payment status, currency, type, overdue, lost dispute, amount range | `payment_status=`, `currency=`, `invoice_type=`, `payment_overdue=`, `payment_dispute_lost=true`, `amount_from=`/`amount_to=` | one page per 200 matching |
+| invoices by status, payment status, currency, type, Lago's overdue flag, lost dispute, amount range | `status=`, `payment_status=`, `currency=`, `invoice_type=`, `payment_overdue=`, `payment_dispute_lost=true`, `amount_from=`/`amount_to=` | one page per 200 matching |
 | invoices issued in a window (bare `YYYY-MM-DD` bounds, `>=`, `<=`, `=`) | `issuing_date_from=`/`issuing_date_to=` | one page per 200 in the window |
 | the latest invoices (`ORDER BY issuedOn DESC LIMIT n`) | Lago's own order, newest issued first | the pages holding n |
-| subscriptions by plan, currency, external id; by status (every-status door) | `plan_code=`, `currency=`, `external_id=`, `status[]=` | one page per 200 |
+| subscriptions by plan, currency, external id; by status | `plan_code=`, `currency=`, `external_id=`, `status[]=` | one page per 200 |
 | how many customers / subscriptions (filtered as above) | Lago's `meta.total_count` | 1 |
 
 Not sent, on purpose: a customer's **name** (Lago's only text filter is a substring search over
@@ -148,17 +171,15 @@ not faked:
 | `PaymentAttempt` | `LagoInvoiceMetadata` | Lago records attempts only when connected to a payment processor, and exposes them on its paid tier. A business that keeps its own record does so in invoice metadata. Reason from `paymentStatus`. |
 
 Money is in both units: Lago's integer cents (`amountCents`, `amountDueCents`, …) and the
-vocabulary's major units (`amount`, `amountDue`, …), computed per record. Ended subscriptions are
-reachable by `HAS_ANY_SUBSCRIPTION` (Lago's `status[]`); a bare `MATCH (s:BillingSubscription)`
-means the active ones.
+vocabulary's major units (`amount`, `amountDue`, …), computed per record. A subscription of
+any status is reached by `HAS_SUBSCRIPTION`, and a bare `MATCH (s:BillingSubscription)` is all of them.
 
 ## Two clocks: Lago's dates and the business's
 
-Every date Lago holds is Lago's: `issuedOn`, `dueOn`, `overdue`, `customerSince` and `createdAt`
+Every date Lago holds is Lago's: `issuedOn`, `dueOn`, `customerSince` and `createdAt`
 say when something happened **in Lago**. Lago stamps an invoice created through its API with
 today's date, so an invoice migrated from another system was "issued" the day it was loaded, falls
-due `netPaymentTerm` days later, and is not `overdue` by Lago's reckoning however late the book
-says it is. The book's own issue, due and paid dates travel in each invoice's metadata (`dates`:
+due `netPaymentTerm` days later, and is not `overdue` before that however late the book says it is. The book's own issue, due and paid dates travel in each invoice's metadata (`dates`:
 `issued=…;due=…;paid=…`), which is the honest place for a fact Lago was not allowed to hold, and a
 subscription keeps the business's start as `subscriptionAt`. An invoice Lago generated itself, from
 a subscription's billing period, has real dates and no metadata.
