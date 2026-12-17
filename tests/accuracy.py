@@ -345,6 +345,16 @@ if section("BILLED_AS"):
         req = urllib.request.Request(f"{APP}/admin/kg/execute", data=json.dumps(body).encode(), method="POST", headers={"Authorization": AUTH, "Content-Type": "application/json"})
         check(f"the account {domain(c)} reaches its own customer, {finds(domain(c))} found by its domain", [c["external_id"]], col(json.load(urllib.request.urlopen(req)).get("rows") or [], "id"))
 
+if section("statuses"):
+    # The subscription doors name five statuses as "all of them". Lago answers an unknown status with every
+    # status, so the two counts differ the day Lago has a sixth.
+    def count(query):
+        req = urllib.request.Request(f"{LAGO}/subscriptions?per_page=1{query}", headers={"Authorization": "Bearer " + os.environ["LAGO_API_KEY"]})
+        return json.load(urllib.request.urlopen(req))["meta"]["total_count"]
+    check("the five statuses the realm names are every subscription Lago has", count("&status[]=not-a-status"), count("".join("&status[]=" + s for s in STATUSES)))
+    check("and every one read carries one of the five", [], sorted({s["status"] for s in SUBS} - set(STATUSES)))
+    check("every invoice read carries a status the realm declares", [], sorted({i["state"] for i in INVOICES} - {"finalized", "draft", "voided", "failed", "pending"}))
+
 if section("descriptions"):
     import yaml
     for v in yaml.safe_load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "views", "lago.yml"))):

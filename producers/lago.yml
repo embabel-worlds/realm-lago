@@ -169,6 +169,11 @@
   keyTemplate: "{key}"
   echoKeyAs: scopeKey
   args: { per_page: 200, "status[]": [active, pending, canceled, terminated, incomplete] }
+  # Lago's default is the active ones alone, so this list is what makes it return them all. `nothing` rests
+  # on Lago having these five statuses and no sixth: its API's status enum, read in v1.53. tests/accuracy.py
+  # holds it to that on the Lago it runs against: a listing asked for an unknown status, which Lago answers
+  # with every status, must count the same as this one.
+  restricts: { "status[]": nothing }
   paging: { style: page, param: page, size: 200, maxPages: 250, total: meta.total_count }
   aggregates:
     - measure: count
@@ -220,6 +225,11 @@
   keyArg: external_customer_id
   batchSafe: false
   args: { per_page: 200, "status[]": [active, pending, canceled, terminated, incomplete] }
+  # Lago's default is the active ones alone, so this list is what makes it return them all. `nothing` rests
+  # on Lago having these five statuses and no sixth: its API's status enum, read in v1.53. tests/accuracy.py
+  # holds it to that on the Lago it runs against: a listing asked for an unknown status, which Lago answers
+  # with every status, must count the same as this one.
+  restricts: { "status[]": nothing }
   paging: { style: page, param: page, size: 200, maxPages: 5 }
   readWhole: true
   pushdown:
