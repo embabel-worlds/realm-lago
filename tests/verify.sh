@@ -123,7 +123,7 @@ T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer) WHERE c.externalId = '$PROBE_ID' RETURN c.name AS n")
 check "one customer by external id" "$PROBE_NAME" "$(n "$R")"
 at_most "one customer by external id" 1 "$(calls "$R")"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.customerExternalId = '$PROBE_ID' RETURN count(i) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.customerExternalId = '$PROBE_ID' RETURN count(i) AS n")
 check "one customer's invoices, by external id" "$PROBE_INVOICES" "$(n "$R")"
 at_most "one customer's invoices, by external id" 1 "$(calls "$R")"
 V=$(view LagoCustomerInvoices "$(python3 -c 'import json,sys; print(json.dumps({"customer": sys.argv[1]}))' "$PROBE_NAME")")
@@ -134,17 +134,17 @@ check "view: what that customer owes, per currency (cents)" "$PROBE_OWED" "$(who
 import json,sys,collections; c=collections.Counter()
 for r in d["data"]: c[r["currency"]] += round(r["amountDue"] * 100)
 print(",".join(f"{k}:{v}" for k, v in sorted(c.items())))')"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.issuedOn = '$DAY' RETURN count(i) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.issuedOn = '$DAY' RETURN count(i) AS n")
 check "invoices Lago issued on $DAY" "$DAY_INVOICES" "$(n "$R")"
 at_most "invoices Lago issued on one day" 1 "$(calls "$R")"
 # The view's window is Lago's issue day too, sent to Lago: one day is one filtered request.
 V=$(view LagoInvoicesIssued "{\"issuedFrom\":\"$DAY\",\"issuedTo\":\"$DAY\",\"limit\":100000}")
 check "view: invoices issued on $DAY" "$DAY_INVOICES" "$(rows "$V")"
 at_most "view: invoices issued on one day, sent to Lago" 1 "$(vcalls "$V")"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.planCode = '$PLAN_CODE' RETURN count(s) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.status = 'active' AND s.planCode = '$PLAN_CODE' RETURN count(s) AS n")
 check "active subscriptions on plan $PLAN_CODE" "$PLAN_SUBS" "$(n "$R")"
 at_most "a count on one plan is Lago's own total" 1 "$(calls "$R")"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.status IN ['terminated', 'canceled'] RETURN count(s) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.status IN ['terminated', 'canceled'] RETURN count(s) AS n")
 check "subscriptions that ended or never started" "$(t ended)" "$(n "$R")"
 at_most "a count over two statuses is Lago's own total" 1 "$(calls "$R")"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer) RETURN count(c) AS n")
@@ -182,18 +182,18 @@ fi
 echo "== L1: the traversal, by the VOCABULARY's labels, reconciles =="
 check "customers, asked for as BillingCustomer" "$CUSTOMERS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer) RETURN count(c) AS n")")"
 check "the same customers, asked for as LagoCustomer" "$CUSTOMERS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:LagoCustomer) RETURN count(c) AS n")")"
-check "invoices, asked for as BillingInvoice" "$INVOICES" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) RETURN count(i) AS n")")"
-check "active subscriptions" "$SUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) RETURN count(s) AS n")")"
-# Two doors lead to subscriptions; a bare label takes the one declared implicitDoor, the active one.
-check "a bare BillingSubscription means the active ones" "$SUBS" "$(n "$(kg "MATCH (s:BillingSubscription) RETURN count(s) AS n")")"
-check "subscriptions in every status" "$ANYSUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription) RETURN count(s) AS n")")"
-check "subscriptions reached THROUGH their customers" "$SUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) RETURN count(s) AS n")")"
-check "invoices reached THROUGH their customers" "$INVOICES" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_INVOICE]->(i:BillingInvoice) RETURN count(i) AS n")")"
-check "cents still owed" "$DUE_CENTS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.paymentStatus <> 'succeeded' RETURN sum(i.amountDueCents) AS n")")"
+check "invoices, asked for as BillingInvoice" "$INVOICES" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' RETURN count(i) AS n")")"
+check "active subscriptions" "$SUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) WHERE s.status = 'active' RETURN count(s) AS n")")"
+# One relationship reaches them all, and a bare label is the same set: nothing is left out unsaid.
+check "a bare BillingSubscription is every status" "$ANYSUBS" "$(n "$(kg "MATCH (s:BillingSubscription) RETURN count(s) AS n")")"
+check "subscriptions in every status" "$ANYSUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) RETURN count(s) AS n")")"
+check "subscriptions reached THROUGH their customers" "$ANYSUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription) RETURN count(s) AS n")")"
+check "invoices reached THROUGH their customers" "$INVOICES" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' RETURN count(i) AS n")")"
+check "cents still owed" "$DUE_CENTS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded' RETURN sum(i.amountDueCents) AS n")")"
 
 echo "== L1b: plans, and every subscription reaches its plan =="
 check "plans, asked for as BillingPlan" "$(t plans)" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_PLAN]->(p:BillingPlan) RETURN count(p) AS n")")"
-check "subscriptions that reach their plan by ON_PLAN" "$SUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan) RETURN count(s) AS n")")"
+check "subscriptions that reach their plan by ON_PLAN" "$ANYSUBS" "$(n "$(kg "MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p:BillingPlan) RETURN count(s) AS n")")"
 V=$(view LagoPlanMix '{}')
 check "view: the plan most subscriptions are on, by name" "$(t topPlan)" "$(whole "$V" 'import json,sys; r=d["data"][0]; print("%s:%d" % (r["plan"], r["activeSubscriptions"]))')"
 check "view: plan mix covers every active subscription" "$SUBS" "$(whole "$V" 'import json,sys; print(sum(r["activeSubscriptions"] for r in d["data"]))')"
@@ -219,7 +219,7 @@ check "view: every customer row carries a name" "0" "$(whole "$V" 'import json,s
 V=$(view LagoSubscriptionsByStatus '{"status":"active","limit":100000}')
 check "view: subscriptions by status, active" "$SUBS" "$(rows "$V")"
 
-echo "== Ln: a near name is a different customer, and a fragment finds candidates, never figures =="
+echo "== Ln: a near name is a different customer, and a name nobody has is told so =="
 # The battery's own readers, so this block reads the same whichever helpers the file above defines.
 # A refusal prints REFUSED, which no check expects.
 vans() { printf '%s' "$1" | python3 -c "import json,sys
@@ -248,35 +248,20 @@ PY
 nt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$NEARF" "$1"; }
 NEAR=$(nt near)
 echo "  near name '$NEAR' (from '$PROBE_NAME'): Lago's search finds $(nt found), $(nt exact) named exactly that"
-V=$(view LagoFindCustomer "$(jargs name "$NEAR" limit 100000)")
-check "view: candidates for a fragment are Lago's search" "$(nt found)" "$(vans "$V" 'print(len(d["data"]))')"
-check "view: candidates named exactly the fragment" "$(nt exact)" "$(vans "$V" 'print(sum(1 for r in d["data"] if r["exactName"]))')"
-check "view: the customer the fragment came from is a candidate" "True" "$(vans "$V" "print(any(r['customerExternalId'] == '$PROBE_ID' for r in d['data']))")"
-check "view: a candidate row carries no figure" "customer,customerExternalId,email,exactName,legalName,website" "$(vans "$V" 'print(",".join(sorted(set().union(*[r.keys() for r in d["data"]]))))')"
+# What a name that is only LIKE a customer's is told, and every other rule of the name lookups, is
+# tests/accuracy.py, which asks with names found on the books; here, the one customer.
+V=$(view LagoFindCustomer "$(jargs name "$NEAR")")
+check "view: customers named exactly the fragment" "$(nt exact)" "$(vans "$V" 'print(sum(1 for r in d["data"] if r["exactName"]))')"
+check "view: a row of the finder carries no figure" "askedFor,customer,customerExternalId,email,exactName,legalName,note,similarCustomer,website" "$(vans "$V" 'print(",".join(sorted(set().union(*[r.keys() for r in d["data"]]))))')"
 V=$(view LagoFindCustomer "$(jargs name "$PROBE_NAME")")
 check "view: the exact name is the one candidate marked exact" "$PROBE_ID" "$(vans "$V" 'print(",".join(r["customerExternalId"] for r in d["data"] if r["exactName"]))')"
 check "view: the exact match is the FIRST candidate" "$PROBE_ID:True" "$(vans "$V" 'r=d["data"][0]; print("%s:%s" % (r["customerExternalId"], r["exactName"]))')"
-# The order is closeness, never the alphabet: exact first, then names containing what was asked,
-# nearest (fewest characters added) first. Read off the view's own rows for the near name, whose
-# candidates are the probe and every customer sharing its stem.
-V=$(view LagoFindCustomer "$(jargs name "$NEAR" limit 100000)")
-export NEAR
-check "view: candidates for a fragment are ranked exact first, then nearest name" "ranked" "$(vans "$V" '
-import os
-want = os.environ["NEAR"].lower()
-def key(r):
-    n = (r["customer"] or "").lower()
-    return (not r["exactName"], want not in n, abs(len(n) - len(want)))
-keys = [key(r) for r in d["data"]]
-print("ranked" if keys == sorted(keys) else "NOT RANKED: " + ", ".join(str(r["customer"]) for r in d["data"][:6]))')"
 if [ "$(nt exact)" = 0 ]; then
-  # Asked by a name no customer has, a figure view answers nothing: the probe's invoices must not
+  # Asked by a name no customer has, a figure view says there is none: the probe's invoices must not
   # come back under a name that is not theirs. A caller still asking for a fragment match is refused
   # by the engine (the views no longer declare customerMatch) and gets no figures either.
   V=$(view LagoCustomerInvoices "$(jargs customer "$NEAR")")
-  check "view: one customer's invoices, by a near name" "0" "$(vans "$V" 'print(len(d["data"]))')"
-  V=$(view LagoUnpaidInvoices "$(jargs customer "$NEAR" limit 100000)")
-  check "view: unpaid invoices, by a near name" "0" "$(vans "$V" 'print(len(d["data"]))')"
+  check "view: one customer's invoices, by a near name: one row, none, and it says so" "1 0 None True" "$(vans "$V" 'r=d["data"][0]; print(len(d["data"]), r["invoices"], r["customer"], "NO INVOICE" in r["note"])')"
   V=$(view LagoCustomerInvoices "$(jargs customer "$NEAR" customerMatch contains)")
   check "view: a fragment match asked of a figure view returns no figures" "0" "$(printf '%s' "$V" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read(), strict=False); print(len(d.get("data") or []))')"
 else
@@ -324,9 +309,9 @@ PY
 bt() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$BDF" "$1"; }
 FROM=$(bt from) TO=$(bt to) MIXED_ID=$(bt mixedId)
 echo "  window $FROM..$TO by Lago's issue day: $(bt inWindow) invoices ($(bt pages) page(s); the book is $(bt bookPages)); $(bt differ) whose metadata day is not Lago's; $(bt paid) with a paid day in metadata"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessIssuedOn <> i.issuedOn RETURN count(i) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.businessIssuedOn <> i.issuedOn RETURN count(i) AS n")
 check "invoices whose metadata issue day is not Lago's (information)" "$(bt differ)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.businessPaidOn IS NOT NULL RETURN count(i) AS n")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.businessPaidOn IS NOT NULL RETURN count(i) AS n")
 check "invoices with a paid day in metadata (information)" "$(bt paid)" "$(kans "$R" 'print(d["rows"][0]["n"])')"
 # A window costs its own pages plus one: never the book. The ceiling is the window's pages + 2.
 CEIL=$(( $(bt pages) + 2 ))
@@ -465,7 +450,7 @@ for i in inv:
     links += [f"{i['number']}:{s['external_id']}" for s in subs] or [f"{i['number']}:None"]
 json.dump({"links": ",".join(sorted(links))}, open(out, "w"))
 PY
-R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.customerExternalId = '$MIXED_ID' OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription) RETURN i.number AS invoice, s.externalId AS subscription")
+R=$(kg "MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice) WHERE i.invoiceStatus = 'finalized' AND i.customerExternalId = '$MIXED_ID' OPTIONAL MATCH (i)-[:BILLED_FOR]->(s:BillingSubscription) RETURN i.number AS invoice, s.externalId AS subscription")
 check "one customer's invoices reach the subscriptions they bill" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["links"])' "$LBF")" "$(kans "$R" 'print(",".join(sorted("%s:%s" % (r["invoice"], r["subscription"]) for r in d["rows"])))')"
 rm -f "$LBF"
 

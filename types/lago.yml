@@ -7,7 +7,7 @@
 # EVERY type is virtual. Nothing is mirrored; a traversal reads Lago at query time.
 #
 #   MATCH (a:CustomerAccount)-[:BILLED_AS]->(c:BillingCustomer)-[:HAS_INVOICE]->(i:BillingInvoice)
-#   WHERE i.paymentStatus <> 'succeeded'
+#   WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
 #   RETURN a.name, i.number, i.amountDue, i.currency, i.paymentStatus
 #
 # HOW AN ACCOUNT REACHES ITS BILLING. Lago has no "company domain" field. It has a customer
@@ -83,7 +83,7 @@
         MATCH (s:LagoCustomerSearch {term: 'Acme Ltd'})-[:FINDS]->(c:BillingCustomer)
         WHERE c.name = 'Acme Ltd'
         MATCH (c)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.paymentStatus <> 'succeeded'
+        WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
         RETURN c.name AS customer, i.currency AS currency, count(i) AS unpaidInvoices, sum(i.amountDue) AS owed
 
 - name: LagoInvoiceSearch
@@ -91,7 +91,7 @@
   userAnchor: false
   description: >-
     A search of Lago's invoices by a term; one node per term, never stored. Pin the term and FINDS
-    returns every finalized invoice whose number or whose customer's name, external id or email
+    returns every invoice, in every status, whose number or whose customer's name, external id or email
     CONTAINS it, case ignored: a superset, so filter on i.customerName = or i.customerExternalId =
     for the customer meant. One call for a customer's invoices, where finding the customer first
     is two.
@@ -107,7 +107,7 @@
   description: >-
     One customer in Lago: somebody the business invoices; a BillingCustomer. Identity: externalId,
     the business's id, which every invoice and subscription listing filters on (id is Lago's). By
-    externalId: one call; by name: LagoCustomerSearch. Billed in one currency. customerSince:
+    externalId: one call; by name: LagoCustomerSearch. May be invoiced in two currencies. customerSince:
     Lago's record date, not their start.
   properties:
     id: { identity: true, description: "Lago's own id for the customer (lago_id). Never empty." }
@@ -121,7 +121,7 @@
     url:
       hub: CustomerAccount
       description: "The customer's website as typed into Lago, any shape. Keys the CustomerAccount spine (accountKey); empty when nobody entered one, and then BILLED_AS cannot reach this customer."
-    currency: "The ISO 4217 code this customer is billed in (GBP, USD, EUR). Every amount on their invoices and subscriptions is in it."
+    currency: "The customer's own ISO 4217 currency (GBP, USD, EUR). An invoice or a plan can be in another, so read the currency beside each amount and sum per currency."
     country: "ISO 3166-1 alpha-2 country of the billing address (GB, US); empty when no address was entered."
     timezone: "The IANA time zone Lago bills this customer in (the customer's own, else the organization's): where 'the 1st of the month' is."
     netPaymentTerm: { type: int, unit: days, description: "Days after issue an invoice falls due (30 = net 30). Lago's due date is issuedOn plus this." }
@@ -150,7 +150,7 @@
     # instead of one fetch per account, which is refused above 200 accounts (embabel/me#1489).
     - { anchorLabel: CustomerAccount, relationship: BILLED_AS, keyField: accountKey,
         recordKeyField: url, producer: lagoCustomersByDomain, ridesHub: true,
-        description: "The billing customer for a customer account, matched on the company domain." }
+        description: "The billing customer for a customer account, matched on the company domain. No edge means no Lago customer has that website." }
 
   examples:
     # STEERING — "who we bill / our customers in billing" is BillingCustomer reached from a
@@ -166,7 +166,7 @@
     - q: "which accounts have open support cases and unpaid invoices"
       cypher: |
         MATCH (a:CustomerAccount)-[:BILLED_AS]->(bc:BillingCustomer)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.paymentStatus <> 'succeeded'
+        WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
         WITH a, i.currency AS currency, count(i) AS unpaidInvoices, sum(i.amountDue) AS owed
         MATCH (a)-[:HAS_CASE]->(c:SupportCase)
         WHERE c.status IN ['open', 'pending']
@@ -200,7 +200,7 @@
     status: >-
       active, pending, incomplete, terminated or canceled. active: billing now; terminated: ran, then
       ended (churn); canceled: stopped before it started; pending: starts later. HAS_SUBSCRIPTION
-      reaches active ones only; HAS_ANY_SUBSCRIPTION every status. pending also covers a scheduled
+      reaches every status, so say which. pending also covers a scheduled
       plan change; incomplete waits on an activation rule such as a first payment; terminatedOn and
       canceledOn say when.
     billingTime: "anniversary (each period runs from the start day, e.g. the 22nd to the 21st) or calendar (periods follow calendar months or years)."
@@ -219,43 +219,27 @@
     scopeKey: "Bookkeeping: the books scope this subscription was fetched under. Not a business fact."
     invoiceId: "Bookkeeping: the invoice (LagoInvoice.id) this subscription was reached from by BILLED_FOR. Not a business fact."
   virtualJoins:
-    # implicitDoor: with two doors from the books, a bare MATCH (s:BillingSubscription) needs telling
-    # which population it means; it means the subscriptions that bill.
+    # implicitDoor: what a bare MATCH (s:BillingSubscription) reads, every status, like each edge below.
     - { anchorLabel: LagoBooks, relationship: HAS_SUBSCRIPTION, keyField: scope,
         recordKeyField: scopeKey, producer: lagoSubscriptionsAll, maxFanoutTotal: 50000,
         implicitDoor: true,
-        description: "Every ACTIVE subscription on the books. Filters on customerExternalId, externalId, planCode and currency are sent to Lago; a count is Lago's own total (one call)." }
-    # Every status, for churn and cancellation questions: the active door above stays the one billing views read.
-    - { anchorLabel: LagoBooks, relationship: HAS_ANY_SUBSCRIPTION, keyField: scope,
-        recordKeyField: scopeKey, producer: lagoSubscriptionsAnyStatus, maxFanoutTotal: 50000,
-        description: "Every subscription on the books, whatever its status. A filter on status (= or IN), customerExternalId, externalId, planCode or currency is sent to Lago; a count is one call." }
+        description: "Every subscription on the books, in EVERY status: filter s.status = 'active' for what bills now. A filter on status (= or IN), customerExternalId, externalId, planCode or currency is sent to Lago; a count is one call." }
     # materializedKeyField: once the books' subscriptions are swept, a customer's subscriptions are
     # the swept records whose customerExternalId is its externalId — no fetch per customer.
     - { anchorLabel: LagoCustomer, relationship: HAS_SUBSCRIPTION, keyField: externalId,
         recordKeyField: customerExternalId, producer: lagoSubscriptionsByCustomer,
         materializedKeyField: customerExternalId,
-        description: "A customer's ACTIVE subscriptions: one call per customer." }
-    # materializedKeyField AND sweepDoor, together. With the key, a question over more customers than
-    # one fetch may ask for is answered from a sweep matched on customerExternalId. The sweep must be
-    # the ANY-STATUS book: BillingSubscription's implicit door is the ACTIVE list
-    # (lagoSubscriptionsAll), and read that way "every subscription these customers ever had" would
-    # come back as their active ones, with nothing to say the rest were left out. sweepDoor names
-    # lagoSubscriptionsAnyStatus, which holds every status, so the implicit door can stay the active
-    # list every billing view reads as "what bills".
-    - { anchorLabel: LagoCustomer, relationship: HAS_ANY_SUBSCRIPTION, keyField: externalId,
-        recordKeyField: customerExternalId, producer: lagoSubscriptionsByCustomerAnyStatus,
-        materializedKeyField: customerExternalId, sweepDoor: lagoSubscriptionsAnyStatus,
-        description: "A customer's subscriptions in every status — what they had, and when it ended: one call per customer." }
+        description: "A customer's subscriptions, in EVERY status, ended ones included: filter s.status = 'active' for what bills now. One call per customer." }
     # The invoice side of billing: which subscription's period an invoice bills. Lago puts it on the
     # single-invoice read only, so this is one call per invoice (producers/lago.yml).
     - { anchorLabel: LagoInvoice, relationship: BILLED_FOR, keyField: id,
         recordKeyField: invoiceId, producer: lagoSubscriptionsByInvoice,
         description: "The subscription an invoice bills: one for a subscription invoice, none for a one-off. One call per invoice, so walk it from invoices already narrowed (one customer's, one window's), never from the whole book." }
   examples:
-    # STEERING — churn is TERMINATED, reached through HAS_ANY_SUBSCRIPTION; the plain edge is active only.
+    # STEERING — churn is TERMINATED; the edge reaches every status and the query says which.
     - q: "which subscriptions ended this year"
       cypher: |
-        MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:BillingSubscription)
+        MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)
         WHERE s.status = 'terminated' AND s.terminatedOn >= '2026-01-01'
         RETURN s.customerExternalId AS customer, s.product AS product, s.terminatedOn AS ended
         ORDER BY ended DESC
@@ -264,6 +248,7 @@
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_PLAN]->(p:BillingPlan)
         MATCH (b)-[:HAS_SUBSCRIPTION]->(s:BillingSubscription)-[:ON_PLAN]->(p)
+        WHERE s.status = 'active'
         WITH s, CASE p.interval WHEN 'weekly' THEN 52 WHEN 'monthly' THEN 12 WHEN 'quarterly' THEN 4
                               WHEN 'semiannual' THEN 2 WHEN 'yearly' THEN 1 END AS periodsPerYear
         RETURN s.currency AS currency, sum(s.amount * periodsPerYear) AS annualRecurring, count(s) AS subscriptions
@@ -305,9 +290,10 @@
   userAnchor: false
   parents: [BillingInvoice]
   description: >-
-    One finalized bill in Lago (no drafts or voids); a BillingInvoice. Identity: id; people say
-    number. paymentStatus is the fact: pending (unpaid), succeeded (paid), failed (collection
-    failed). Money in cents of currency; amount, amountDue in major units. issuedOn and dueOn are
+    One invoice in Lago, in EVERY status; a BillingInvoice. A bill is invoiceStatus = 'finalized': say so
+    in any count or sum, or drafts and voided ones are in it. Identity: id; people say number.
+    paymentStatus: pending (unpaid), succeeded (paid), failed (collection failed). amount, amountDue:
+    major units of currency. issuedOn and dueOn are
     Lago's days, and every window ("issued in", "due by") is on them, sent to Lago; an imported
     invoice reads as issued on its import day. businessIssuedOn/DueOn/PaidOn are informational.
     BILLED_FOR reaches the subscription it bills.
@@ -317,18 +303,23 @@
     customerExternalId: "The customer billed, by the business's id. `i.customerExternalId = '…'` is sent to Lago: one call."
     customerName: "The customer billed, by name, as Lago held it when this was read."
     customerUrl: "The billed customer's website, as Lago holds it."
+    # Complete: the five states Lago's API can return.
+    invoiceStatus:
+      values: [finalized, draft, voided, failed, pending]
+      description: "finalized: a real bill. draft: not issued yet. voided: cancelled after issue. failed, pending: Lago could not raise it yet. Nothing is owed unless finalized. Sent to Lago."
     paymentStatus: >-
       pending, succeeded or failed. Unpaid = pending or failed; succeeded = paid in full; failed =
       collection was tried and did not work. An equality is sent to Lago. pending is where every
       invoice starts, and stays until someone marks it paid or a collection fails.
-    overdue: { type: boolean, description: "True once Lago's due date (dueOn) has passed with it unpaid; Lago's clock, so a migrated invoice is not overdue here until Lago's own due date, whatever its book said." }
+    overdue: { type: boolean, description: "True once the due day (dueOn) has passed, as of today, with the bill unpaid; due today is not overdue. For another day compare dueOn with it." }
+    overdueInLago: { type: boolean, description: "Lago's own flag (payment_overdue), set by its daily job: it can lag days behind the due date, so use `overdue` for what is overdue." }
     disputeLostOn: { format: "ISO 8601 timestamp, UTC", description: "When the customer disputed the payment with their bank and won; empty when no dispute was lost." }
     amountCents: { type: int, unit: cents, currency: currency, description: "Total billed incl. tax (10000 = 100.00); major units: `amount`. Sum per currency, never across. Range filters (>=, <=) are sent to Lago." }
     amount: { type: float, currency: currency, description: "Total billed incl. tax, in major units (amountCents / 100). Sum per currency, never across." }
     amountPaid: { type: float, currency: currency, description: "How much has been received, in major units: the whole amount once succeeded, else 0." }
     amountPaidCents: { type: int, unit: cents, currency: currency, description: "How much has been received; in major units `amountPaid`. A succeeded invoice counts as paid in full; open-source Lago records no partial payments, so a pending or failed one reads 0." }
-    amountDueCents: { type: int, unit: cents, currency: currency, description: "What is still owed; 0 once succeeded. In major units `amountDue`." }
-    amountDue: { type: float, currency: currency, description: "What is still owed, in major units; 0 once succeeded." }
+    amountDueCents: { type: int, unit: cents, currency: currency, description: "What is still owed; 0 once succeeded, and 0 unless finalized. In major units `amountDue`." }
+    amountDue: { type: float, currency: currency, description: "What is still owed, in major units; 0 once succeeded, and 0 unless finalized." }
     taxAmountCents: { type: int, unit: cents, currency: currency, description: "The tax inside amountCents; 0 when no tax applies." }
     currency: "ISO 4217 code every amount on this invoice is in. An equality is sent to Lago."
     issuedOn:
@@ -355,8 +346,9 @@
       producer: lagoInvoicesAll
       maxFanoutTotal: 50000
       description: >-
-        Every finalized invoice on the books, newest issued first. Sent to Lago when the query
-        filters on them: customerExternalId, paymentStatus (=), currency, invoiceType, overdue,
+        Every invoice on the books in EVERY status, newest issued first: filter invoiceStatus = 'finalized'
+        for bills. Sent to Lago when the query filters on them: invoiceStatus (=), customerExternalId,
+        paymentStatus (=), currency, invoiceType, overdueInLago,
         disputeLost (= true), issuedOn (bare-date >=, <=, =) and amountCents (>=, <=).
       brings:
         - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
@@ -366,7 +358,7 @@
       recordKeyField: term
       producer: lagoInvoicesBySearch
       maxFanoutTotal: 5000
-      description: "Finalized invoices whose number or customer name, external id or email contains the term, case ignored. One call per 200; filter on customerName or customerExternalId for one customer."
+      description: "Invoices in every status whose number or customer name, external id or email contains the term, case ignored. One call per 200; filter on customerName or customerExternalId for one customer."
       brings:
         - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
     - anchorLabel: LagoCustomer
@@ -377,7 +369,7 @@
       # customerExternalId is its externalId — no fetch per customer (embabel/me#1489).
       materializedKeyField: customerExternalId
       producer: lagoInvoicesByCustomer
-      description: "A customer's finalized invoices, newest issued first: one call per customer, shared by every question about them."
+      description: "A customer's invoices in EVERY status, newest issued first (invoiceStatus = 'finalized' for bills): one call per customer, shared by every question about them."
       brings:
         - { childType: LagoInvoiceMetadata, relationship: HAS_METADATA, records: "$.metadata[*]", id: lago_id }
 
@@ -387,7 +379,7 @@
     - q: "which customers have unpaid invoices"
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.paymentStatus <> 'succeeded'
+        WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
         RETURN i.customerName AS customer, i.currency AS currency, count(i) AS unpaidInvoices,
                sum(i.amountDue) AS owed
         ORDER BY owed DESC
@@ -397,7 +389,7 @@
     - q: "which accounts owe us the most"
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.paymentStatus <> 'succeeded'
+        WHERE i.invoiceStatus = 'finalized' AND i.paymentStatus <> 'succeeded'
         RETURN i.customerName AS customer, i.currency AS currency, sum(i.amountDue) AS owed,
                count(i) AS unpaidInvoices
         ORDER BY owed DESC
@@ -406,7 +398,7 @@
     - q: "how much did we invoice in October 2026"
       cypher: |
         MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:BillingInvoice)
-        WHERE i.issuedOn >= '2026-10-01' AND i.issuedOn <= '2026-10-31'
+        WHERE i.invoiceStatus = 'finalized' AND i.issuedOn >= '2026-10-01' AND i.issuedOn <= '2026-10-31'
         RETURN i.currency AS currency, count(i) AS invoices, sum(i.amount) AS invoiced
     # STEERING — the subscription (and through it the plan) an invoice bills is BILLED_FOR, walked
     # from invoices already narrowed to one customer.

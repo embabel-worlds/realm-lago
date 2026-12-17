@@ -126,6 +126,9 @@
   keyArg: search_term
   batchSafe: false
   args: { per_page: 200 }
+  # Walked to its end: a short domain ('co.uk') is in many customers' addresses, and the first 200 found
+  # used to be all that was read, so the account's own customer could be past them, unlinked and unsaid.
+  paging: { style: page, param: page, size: 200, maxPages: 25, total: meta.total_count }
   # The join links by the record's own url, through the spine; a filter would only split the search.
   pushdown: []
   project:
@@ -146,65 +149,20 @@
   # as much as a customer: without a negative TTL every such account is asked again per query.
   cache: { kind: ttl, seconds: 300, negativeTtlSeconds: 300 }
 
-# THE SUBSCRIPTIONS. Lago's listing takes, EXACTLY: external_customer_id, external_id, plan_code,
-# currency (the plan's amount_currency, which is what `currency` projects) and `status[]`. Each was
-# counted with and without (plan_code: 3,334 of 3,358; currency: 3,336; external_id: 1). `status`
-# is ONLY honoured as the array `status[]`: a scalar `status=terminated` is ignored and the active
-# list comes back. A status Lago does not know makes it ignore the whole status filter and list
-# every status, so the status rules only push Lago's own words. Subscription counts are not cached
-# by Lago, so `aggregates` answers "how many on plan X" in one call.
+# THE SUBSCRIPTIONS, EVERY STATUS. Lago lists only the active ones unless `status[]` names the others, so
+# `args` names all five: that widens the read to everything, and a query says which it means with
+# `s.status = 'active'`, which REPLACES the list and goes to Lago. There used to be two doors, one of them
+# active-only by Lago's default, and a question about a customer's subscriptions got the active ones with
+# nothing in the query or the answer to say so.
+#
+# Lago's listing takes, EXACTLY: external_customer_id, external_id, plan_code, currency (the plan's
+# amount_currency, which is what `currency` projects) and `status[]`. Each was counted with and without
+# (plan_code: 3,334 of 3,358; currency: 3,336; external_id: 1). `status` is ONLY honoured as the array
+# `status[]`: a scalar `status=terminated` is ignored and the active list comes back. A status Lago does
+# not know makes it ignore the whole status filter and list every status, so the status rules only push
+# Lago's own words. Subscription counts are not cached by Lago, so `aggregates` answers "how many on plan
+# X" in one call. Also accepted and not pushed: overridden, billing_entity_codes.
 - name: lagoSubscriptionsAll
-  kind: api
-  operation: lagoSubscriptionsList
-  records: "$.subscriptions[*]"
-  keyTemplate: "{key}"
-  echoKeyAs: scopeKey
-  # ACTIVE ONLY, by choice: this is the door every "what do they pay" view reads, and Lago's default
-  # listing is exactly the subscriptions that bill. Ended ones come through lagoSubscriptionsAnyStatus.
-  # No status rule here for that reason: pushing `status = 'terminated'` would make an active-only door
-  # answer with terminated subscriptions. Also accepted and not pushed: overridden, billing_entity_codes.
-  args: { per_page: 200 }
-  paging: { style: page, param: page, size: 200, maxPages: 250, total: meta.total_count }
-  aggregates:
-    - measure: count
-      valueField: meta.total_count
-      records: "$"
-  pushdown:
-    - { property: customerExternalId, op: EQUALS, argPath: "external_customer_id", clause: "{value}" }
-    - { property: externalId, op: EQUALS, argPath: "external_id", clause: "{value}" }
-    - { property: planCode, op: EQUALS, argPath: "plan_code", clause: "{value}" }
-    - { property: currency, op: EQUALS, argPath: "currency", clause: "{value}" }
-  project:
-    id: lago_id
-    externalId: external_id
-    customerExternalId: external_customer_id
-    product: name
-    planCode: plan_code
-    nextPlanCode: next_plan_code
-    status: status
-    billingTime: billing_time
-    amountCents: plan_amount_cents
-    currency: plan_amount_currency
-    subscriptionAt: subscription_at
-    startedOn: started_at
-    periodStartedOn: current_billing_period_started_at
-    periodEndsOn: current_billing_period_ending_at
-    endingOn: ending_at
-    canceledOn: canceled_at
-    cancellationReason: cancellation_reason
-    terminatedOn: terminated_at
-    createdAt: created_at
-  # Price per billing period in major units — the vocabulary's BillingSubscription.amount.
-  compute:
-    amount: "toFloat(r.amountCents) / 100.0"
-  # A subscription changes at its period boundary or when somebody ends it. An empty answer (no
-  # subscription on that plan) is as true for the window as a full one.
-  cache: { kind: ttl, seconds: 300, negativeTtlSeconds: 300 }
-
-# Every subscription whatever its status: what churn, cancellation and "did they ever" questions need.
-# Lago lists the others only when `status[]` names them. A status rule REPLACES that list, so
-# `s.status = 'terminated'` asks Lago for terminated subscriptions alone.
-- name: lagoSubscriptionsAnyStatus
   kind: api
   operation: lagoSubscriptionsList
   records: "$.subscriptions[*]"
@@ -251,51 +209,11 @@
     amount: "toFloat(r.amountCents) / 100.0"
   cache: { kind: ttl, seconds: 300, negativeTtlSeconds: 300 }
 
-# One customer's ACTIVE subscriptions, one call. A customer has a handful, so the read is taken
-# whole (`readWhole`) and every question about that customer shares it; the rules stay declared so
-# the books' door above, which has thousands, sends them.
+# One customer's subscriptions, every status, one call. A customer has a handful, so the read is taken
+# whole (`readWhole`) and every question about that customer shares it; the rules stay declared for a
+# reader that does not take it whole. Past the per-customer cap the join is answered from
+# lagoSubscriptionsAll, matched on customerExternalId.
 - name: lagoSubscriptionsByCustomer
-  kind: api
-  operation: lagoSubscriptionsList
-  records: "$.subscriptions[*]"
-  keyArg: external_customer_id
-  batchSafe: false
-  args: { per_page: 200 }
-  paging: { style: page, param: page, size: 200, maxPages: 5 }
-  readWhole: true
-  pushdown:
-    - { property: planCode, op: EQUALS, argPath: "plan_code", clause: "{value}" }
-    - { property: currency, op: EQUALS, argPath: "currency", clause: "{value}" }
-  project:
-    id: lago_id
-    externalId: external_id
-    customerExternalId: external_customer_id
-    product: name
-    planCode: plan_code
-    nextPlanCode: next_plan_code
-    status: status
-    billingTime: billing_time
-    amountCents: plan_amount_cents
-    currency: plan_amount_currency
-    subscriptionAt: subscription_at
-    startedOn: started_at
-    periodStartedOn: current_billing_period_started_at
-    periodEndsOn: current_billing_period_ending_at
-    endingOn: ending_at
-    canceledOn: canceled_at
-    cancellationReason: cancellation_reason
-    terminatedOn: terminated_at
-    createdAt: created_at
-  # Price per billing period in major units — the vocabulary's BillingSubscription.amount.
-  compute:
-    amount: "toFloat(r.amountCents) / 100.0"
-  cache: { kind: ttl, seconds: 300, negativeTtlSeconds: 300 }
-
-# One customer's subscriptions in EVERY status, one call: "did they ever cancel", "what did they
-# have before". Read whole for the same reason as the active list above. Past the per-customer
-# cap its join is answered from lagoSubscriptionsAnyStatus, named as its sweepDoor, never from the
-# active list (see HAS_ANY_SUBSCRIPTION in types/lago.yml).
-- name: lagoSubscriptionsByCustomerAnyStatus
   kind: api
   operation: lagoSubscriptionsList
   records: "$.subscriptions[*]"
@@ -389,13 +307,16 @@
     amount: "toFloat(r.amountCents) / 100.0"
   cache: { kind: ttl, seconds: 3600, negativeTtlSeconds: 3600 }
 
-# THE INVOICES. Finalized only: a draft is not yet a bill, and counting it as money owed would be wrong.
+# THE INVOICES, EVERY STATUS. A draft is not yet a bill and a voided one no longer is, so a question about
+# bills or money says `i.invoiceStatus = 'finalized'`, which goes to Lago. `args` used to fix it here, where
+# no query showed it and nobody asking "was this invoice voided" could learn that such invoices exist.
+# What is OWED on an invoice that is not finalized is 0 (`compute`), whatever a query forgets to say.
 # Lago returns them newest ISSUED first (issuing_date desc, created_at desc, id), which `orderedBy`
 # states so "the latest invoice" reads one page rather than the book.
 #
 # Lago filters through QUERY PARAMS, so each rule SETS its parameter. Properties are the names on
 # the LEFT of `project:`, because that is what a query writes. Every rule is exact, each counted
-# against the live book (pending 1,886 + succeeded 2,658 + failed 94 = 4,638; GBP 2,066; overdue 14;
+# against the live book (pending 1,886 + succeeded 2,658 + failed 94 = 4,638; GBP 2,066; Lago's overdue flag 14;
 # dispute lost 1; one_off 3,406). Values Lago would answer with a 422 (a payment status it does not
 # know, a non-numeric amount) are kept out by `valuePattern` and filtered in the graph instead.
 #
@@ -417,7 +338,7 @@
   records: "$.invoices[*]"
   keyTemplate: "{key}"
   echoKeyAs: scopeKey
-  args: { per_page: 200, status: finalized }
+  args: { per_page: 200 }
   # Lago's invoice total_count counts by every filter this door sends but one: it is cached under a
   # key that leaves external_customer_id out, so one customer's 13 invoices arrive beside the book's
   # 4,638. Checked filter by filter against a walk of the records: payment_status, payment_overdue,
@@ -429,9 +350,11 @@
   orderedBy:
     - { property: issuedOn, descending: true }
   pushdown:
+    - { property: invoiceStatus, op: EQUALS, argPath: "status", clause: "{value}",
+        valuePattern: '^(draft|finalized|voided|failed|pending)$' }
     - { property: paymentStatus, op: EQUALS, argPath: "payment_status", clause: "{value}",
         valuePattern: '^(pending|succeeded|failed)$' }
-    - { property: overdue, op: EQUALS, argPath: "payment_overdue", clause: "{value}" }
+    - { property: overdueInLago, op: EQUALS, argPath: "payment_overdue", clause: "{value}" }
     - { property: disputeLost, op: EQUALS, argPath: "payment_dispute_lost", clause: "{value}",
         valuePattern: '^(true)$' }
     - { property: customerExternalId, op: EQUALS, argPath: "external_customer_id", clause: "{value}" }
@@ -459,8 +382,9 @@
     customerExternalId: customer.external_id
     customerName: customer.name
     customerUrl: customer.url
+    invoiceStatus: status
     paymentStatus: payment_status
-    overdue: payment_overdue
+    overdueInLago: payment_overdue
     disputeLostOn: payment_dispute_lost_at
     amountCents: total_amount_cents
     amountPaidCents: total_paid_amount_cents
@@ -483,12 +407,16 @@
   # owed. The status is the fact; these follow it. A pending or failed invoice keeps Lago's figures.
   compute:
     amountPaidCents: "CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END"
-    amountDueCents: "CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END"
+    amountDueCents: "CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END"
     # The vocabulary's own names, in major units: what a view that names no product reads.
     # amountPaid follows the status for the same reason amountPaidCents does.
     amount: "toFloat(r.amountCents) / 100.0"
     amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
-    amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    amountDue: "toFloat(CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    # The vocabulary's overdue: the due day has passed with a bill unpaid. NOT Lago's payment_overdue, which
+    # a daily job sets and which was false on 1,194 of 1,208 such invoices when this was checked
+    # (overdueInLago is that flag). Due today is not yet overdue.
+    overdue: "r.invoiceStatus = 'finalized' AND r.paymentStatus <> 'succeeded' AND r.dueOn < toString(date())"
     disputeLost: "r.disputeLostOn IS NOT NULL"
     # The business's own dates, where a migrated book left them in the `dates` metadata entry
     # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
@@ -511,12 +439,14 @@
   records: "$.invoices[*]"
   keyArg: external_customer_id
   batchSafe: false
-  args: { per_page: 200, status: finalized }
+  args: { per_page: 200 }
   paging: { style: page, param: page, size: 200, maxPages: 20 }
   orderedBy:
     - { property: issuedOn, descending: true }
   readWhole: true
   pushdown:
+    - { property: invoiceStatus, op: EQUALS, argPath: "status", clause: "{value}",
+        valuePattern: '^(draft|finalized|voided|failed|pending)$' }
     - { property: paymentStatus, op: EQUALS, argPath: "payment_status", clause: "{value}",
         valuePattern: '^(pending|succeeded|failed)$' }
     - { property: issuedOn, op: GREATER_THAN_OR_EQUAL, argPath: "issuing_date_from", clause: "{value}",
@@ -529,8 +459,9 @@
     customerExternalId: customer.external_id
     customerName: customer.name
     customerUrl: customer.url
+    invoiceStatus: status
     paymentStatus: payment_status
-    overdue: payment_overdue
+    overdueInLago: payment_overdue
     disputeLostOn: payment_dispute_lost_at
     amountCents: total_amount_cents
     amountPaidCents: total_paid_amount_cents
@@ -547,10 +478,14 @@
   # A succeeded invoice is paid in full and owes nothing — see lagoInvoicesAll.
   compute:
     amountPaidCents: "CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END"
-    amountDueCents: "CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END"
+    amountDueCents: "CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END"
     amount: "toFloat(r.amountCents) / 100.0"
     amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
-    amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    amountDue: "toFloat(CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    # The vocabulary's overdue: the due day has passed with a bill unpaid. NOT Lago's payment_overdue, which
+    # a daily job sets and which was false on 1,194 of 1,208 such invoices when this was checked
+    # (overdueInLago is that flag). Due today is not yet overdue.
+    overdue: "r.invoiceStatus = 'finalized' AND r.paymentStatus <> 'succeeded' AND r.dueOn < toString(date())"
     disputeLost: "r.disputeLostOn IS NOT NULL"
     # The business's own dates, where a migrated book left them in the `dates` metadata entry
     # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
@@ -562,13 +497,6 @@
     businessPaidOn: "head([d IN [m IN coalesce(r.metadata, []) WHERE m.key = 'dates' | m.value] | head([p IN split(d, ';') WHERE p STARTS WITH 'paid=' AND size(p) >= 15 | substring(p, 5, 10)])])"
   cache: { kind: ttl, seconds: 120, negativeTtlSeconds: 120 }
 
-# THE SUBSCRIPTIONS AN INVOICE BILLS. Lago's invoice LIST carries no subscriptions; the single-invoice
-# read does (`invoice.subscriptions`, each in the subscriptions list's own shape), so this is one call
-# per invoice, keyed by Lago's id. It is the edge from an invoice a question already holds — one
-# customer's, one window's — not a way to read the book: the subscription a book's invoices bill is
-# thousands of calls, and a question that wants subscriptions starts from the subscriptions. A
-# one-off invoice bills none and answers an empty list. A finalized invoice's subscriptions never
-# change, but the subscription's own status does, so the window is the subscriptions list's.
 # One customer's invoices in ONE call, by the customer's name or external id: Lago's invoice
 # search matches the invoice number and the customer's name, external id and email, case
 # ignored, so a name finds that customer's invoices (and any near name's, which the view's exact
@@ -580,11 +508,13 @@
   keyArg: search_term
   echoKeyAs: term
   batchSafe: false
-  args: { per_page: 200, status: finalized }
+  args: { per_page: 200 }
   paging: { style: page, param: page, size: 200, maxPages: 20 }
   orderedBy:
     - { property: issuedOn, descending: true }
   pushdown:
+    - { property: invoiceStatus, op: EQUALS, argPath: "status", clause: "{value}",
+        valuePattern: '^(draft|finalized|voided|failed|pending)$' }
     - { property: paymentStatus, op: EQUALS, argPath: "payment_status", clause: "{value}",
         valuePattern: '^(pending|succeeded|failed)$' }
     - { property: issuedOn, op: GREATER_THAN_OR_EQUAL, argPath: "issuing_date_from", clause: "{value}",
@@ -597,8 +527,9 @@
     customerExternalId: customer.external_id
     customerName: customer.name
     customerUrl: customer.url
+    invoiceStatus: status
     paymentStatus: payment_status
-    overdue: payment_overdue
+    overdueInLago: payment_overdue
     disputeLostOn: payment_dispute_lost_at
     amountCents: total_amount_cents
     amountPaidCents: total_paid_amount_cents
@@ -615,10 +546,14 @@
   # A succeeded invoice is paid in full and owes nothing — see lagoInvoicesAll.
   compute:
     amountPaidCents: "CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END"
-    amountDueCents: "CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END"
+    amountDueCents: "CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END"
     amount: "toFloat(r.amountCents) / 100.0"
     amountPaid: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN r.amountCents ELSE r.amountPaidCents END) / 100.0"
-    amountDue: "toFloat(CASE r.paymentStatus WHEN 'succeeded' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    amountDue: "toFloat(CASE WHEN r.paymentStatus = 'succeeded' OR r.invoiceStatus <> 'finalized' THEN 0 ELSE r.amountDueCents END) / 100.0"
+    # The vocabulary's overdue: the due day has passed with a bill unpaid. NOT Lago's payment_overdue, which
+    # a daily job sets and which was false on 1,194 of 1,208 such invoices when this was checked
+    # (overdueInLago is that flag). Due today is not yet overdue.
+    overdue: "r.invoiceStatus = 'finalized' AND r.paymentStatus <> 'succeeded' AND r.dueOn < toString(date())"
     disputeLost: "r.disputeLostOn IS NOT NULL"
     # The business's own dates, where a migrated book left them in the `dates` metadata entry
     # (issued=…;due=…;paid=…), else Lago's: an invoice Lago raised itself has no metadata and its
