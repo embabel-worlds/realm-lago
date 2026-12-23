@@ -111,7 +111,7 @@
     Lago's record date, not their start.
   properties:
     id: { identity: true, description: "Lago's own id for the customer (lago_id). Never empty." }
-    externalId: "The id the BUSINESS gave this customer; its key in Lago, carried by invoices and subscriptions as customerExternalId. Exact: `c.externalId = '…'` is one call."
+    externalId: { required: true, description: "The id the BUSINESS gave this customer; its key in Lago, carried by invoices and subscriptions as customerExternalId. Exact: `c.externalId = '…'` is one call." }
     name: "The name invoices are made out to, as typed into Lago. Compare it exactly: a name differing by a legal suffix, prefix or code is a different customer, and no customer with the exact name means none. Not unique: two customers can share a name."
     legalName: "The registered company name, when someone entered one; empty otherwise."
     customerType: "company or individual; empty when nobody set it, which is most customers."
@@ -119,13 +119,14 @@
     email: "Where invoices are sent. May hold several addresses separated by commas, so match with CONTAINS, not =."
     # What identifies the COMPANY. Sent as Lago holds it; the spine normalizes.
     url:
+      required: true
       hub: CustomerAccount
       description: "The customer's website as typed into Lago, any shape. Keys the CustomerAccount spine (accountKey); empty when nobody entered one, and then BILLED_AS cannot reach this customer."
     currency: "The customer's own ISO 4217 currency (GBP, USD, EUR). An invoice or a plan can be in another, so read the currency beside each amount and sum per currency."
     country: "ISO 3166-1 alpha-2 country of the billing address (GB, US); empty when no address was entered."
     timezone: "The IANA time zone Lago bills this customer in (the customer's own, else the organization's): where 'the 1st of the month' is."
     netPaymentTerm: { type: int, unit: days, description: "Days after issue an invoice falls due (30 = net 30). Lago's due date is issuedOn plus this." }
-    customerSince: { format: "ISO 8601 timestamp, UTC", description: "When the record was created IN LAGO (created_at): Lago's clock, not when the relationship began; for a migrated book, the migration day. Lago keeps no start date." }
+    customerSince: { required: true, format: "ISO 8601 timestamp, UTC", description: "When the record was created IN LAGO (created_at): Lago's clock, not when the relationship began; for a migrated book, the migration day. Lago keeps no start date." }
     slug: "Lago's short reference for the customer; the prefix of its invoice numbers (ACME-001 → ACME-001-002)."
     scopeKey: "Bookkeeping: the books scope this customer was fetched under. Not a business fact."
     term: "Bookkeeping: the search term this customer was found by, when reached through LagoCustomerSearch. Not a business fact."
@@ -192,22 +193,24 @@
     terminated ended; canceled never ran.
   properties:
     id: { identity: true, description: "Lago's own id for the subscription (lago_id)." }
-    externalId: "The id the business gave this subscription; exact, and one call to look up."
-    customerExternalId: "The customer it belongs to, by the business's id (LagoCustomer.externalId)."
+    externalId: { required: true, description: "The id the business gave this subscription; exact, and one call to look up." }
+    customerExternalId: { required: true, description: "The customer it belongs to, by the business's id (LagoCustomer.externalId)." }
     product: "What the subscription is called on its invoices (Lago's subscription name), e.g. 'Business · 38 seats'. NOT the plan: the plan's name is ON_PLAN → name, and the two differ whenever a subscription was given its own name. Falls back to the plan's name when none was given."
-    planCode: "The plan's code, not its name: ON_PLAN reaches the plan, its name and its interval. Exact; `s.planCode = '…'` is sent to Lago."
+    planCode: { required: true, description: "The plan's code, not its name: ON_PLAN reaches the plan, its name and its interval. Exact; `s.planCode = '…'` is sent to Lago." }
     nextPlanCode: "The plan it is scheduled to move to at the end of this period (a downgrade waits for the period to end); empty when no change is scheduled."
-    status: >-
-      active, pending, incomplete, terminated or canceled. active: billing now; terminated: ran, then
-      ended (churn); canceled: stopped before it started; pending: starts later. HAS_SUBSCRIPTION
-      reaches every status, so say which. pending also covers a scheduled
-      plan change; incomplete waits on an activation rule such as a first payment; terminatedOn and
-      canceledOn say when.
-    billingTime: "anniversary (each period runs from the start day, e.g. the 22nd to the 21st) or calendar (periods follow calendar months or years)."
+    status:
+      required: true
+      description: >-
+        active, pending, incomplete, terminated or canceled. active: billing now; terminated: ran, then
+        ended (churn); canceled: stopped before it started; pending: starts later. HAS_SUBSCRIPTION
+        reaches every status, so say which. pending also covers a scheduled
+        plan change; incomplete waits on an activation rule such as a first payment; terminatedOn and
+        canceledOn say when.
+    billingTime: { required: true, description: "anniversary (each period runs from the start day, e.g. the 22nd to the 21st) or calendar (periods follow calendar months or years)." }
     amountCents: { type: int, unit: cents, currency: currency, description: "The plan's base price for ONE billing period (10000 = 100.00). Usage charges and taxes are not in it. In major units: `amount`. Annualize through the plan's interval, never by assuming monthly." }
     amount: { type: float, currency: currency, description: "The same base price per ONE billing period, in major units (amountCents / 100)." }
     currency: "ISO 4217 code of the plan's price."
-    subscriptionAt: { format: "ISO 8601 timestamp, UTC", description: "The start date the subscription was CREATED with (subscription_at) — the business's date. For a book migrated into Lago this is the real start, earlier than createdAt." }
+    subscriptionAt: { required: true, format: "ISO 8601 timestamp, UTC", description: "The start date the subscription was CREATED with (subscription_at) — the business's date. For a book migrated into Lago this is the real start, earlier than createdAt." }
     startedOn: { format: "ISO 8601 timestamp, UTC", description: "When it actually began billing (started_at); empty while pending." }
     periodStartedOn: { format: "ISO 8601 timestamp, UTC", description: "When the current billing period began, by LAGO's clock: Lago moves its current period at its own now, so for a question asked as of another day the views' periodStart (computed for asOf) is the one to read." }
     periodEndsOn: { format: "ISO 8601 timestamp, UTC", description: "The last instant of the current billing period, by Lago's clock (23:59:59 the day before the next period starts). NOT the renewal: a subscription renews when its next period STARTS, the day after. Periods start on the anniversary day of subscriptionAt every interval, clamped to the month's end (anchored on the 31st, it renews on the 30th of a 30-day month and the 28th or 29th of February); calendar billing starts them on the 1st. The renewsOn of LagoCustomerSubscriptions and LagoRecurringRevenue applies that rule as of any day." }
@@ -215,7 +218,7 @@
     canceledOn: { format: "ISO 8601 timestamp, UTC", description: "When a pending subscription was canceled before it started (Lago's clock); empty otherwise." }
     cancellationReason: "Why it was canceled: payment_failed, timeout or manual; empty unless canceled."
     terminatedOn: { format: "ISO 8601 timestamp, UTC", description: "When it was terminated (ended after running), Lago's clock; empty while it runs." }
-    createdAt: { format: "ISO 8601 timestamp, UTC", description: "When the record was created IN LAGO — Lago's clock, which for a migrated book is the migration day." }
+    createdAt: { required: true, format: "ISO 8601 timestamp, UTC", description: "When the record was created IN LAGO — Lago's clock, which for a migrated book is the migration day." }
     scopeKey: "Bookkeeping: the books scope this subscription was fetched under. Not a business fact."
     invoiceId: "Bookkeeping: the invoice (LagoInvoice.id) this subscription was reached from by BILLED_FOR. Not a business fact."
   virtualJoins:
@@ -264,16 +267,16 @@
     ON_PLAN; all by HAS_PLAN.
   properties:
     id: { identity: true, description: "Lago's own id for the plan (lago_id)." }
-    code: "The plan's code; unique in the organization, and what a subscription's planCode names."
-    name: "The plan's name, as people say it. Several plans can share a name at different prices (one name at two prices)."
+    code: { required: true, description: "The plan's code; unique in the organization, and what a subscription's planCode names." }
+    name: { required: true, description: "The plan's name, as people say it. Several plans can share a name at different prices (one name at two prices)." }
     description: "Free text someone wrote about the plan; often empty."
-    interval: "How long one billing period is, in Lago's word: weekly, monthly, quarterly (3 months), semiannual (6 months) or yearly. Periods per year: 52, 12, 4, 2, 1."
-    payInAdvance: { type: boolean, description: "True: the base price is invoiced at the START of each period. False: at its end (in arrears), so a new subscription first bills a period after it starts." }
+    interval: { required: true, description: "How long one billing period is, in Lago's word: weekly, monthly, quarterly (3 months), semiannual (6 months) or yearly. Periods per year: 52, 12, 4, 2, 1." }
+    payInAdvance: { required: true, type: boolean, description: "True: the base price is invoiced at the START of each period. False: at its end (in arrears), so a new subscription first bills a period after it starts." }
     trialPeriodDays: { type: float, unit: days, description: "Free days before the first period bills; 0 or empty for none." }
-    amountCents: { type: int, unit: cents, currency: currency, description: "Base price per billing period (10000 = 100.00). In major units: `amount`. Empty for a plan priced only through usage charges." }
-    amount: { type: float, currency: currency, description: "Base price per billing period, in major units." }
-    currency: "ISO 4217 code of the price."
-    createdAt: { format: "ISO 8601 timestamp, UTC", description: "When the plan was created in Lago." }
+    amountCents: { required: true, type: int, unit: cents, currency: currency, description: "Base price per billing period (10000 = 100.00). In major units: `amount`. Empty for a plan priced only through usage charges." }
+    amount: { required: true, type: float, currency: currency, description: "Base price per billing period, in major units." }
+    currency: { required: true, description: "ISO 4217 code of the price." }
+    createdAt: { required: true, format: "ISO 8601 timestamp, UTC", description: "When the plan was created in Lago." }
     scopeKey: "Bookkeeping: the books scope this plan was fetched under. Not a business fact."
   virtualJoins:
     - { anchorLabel: LagoBooks, relationship: HAS_PLAN, keyField: scope,
@@ -299,44 +302,47 @@
     BILLED_FOR reaches the subscription it bills.
   properties:
     id: { identity: true, description: "Lago's own id for the invoice (lago_id)." }
-    number: "The invoice number printed on it (slug-sequence, e.g. ACME-001-002). Unique; not sent to Lago as a filter."
-    customerExternalId: "The customer billed, by the business's id. `i.customerExternalId = '…'` is sent to Lago: one call."
+    number: { required: true, description: "The invoice number printed on it (slug-sequence, e.g. ACME-001-002). Unique; not sent to Lago as a filter." }
+    customerExternalId: { required: true, description: "The customer billed, by the business's id. `i.customerExternalId = '…'` is sent to Lago: one call." }
     customerName: "The customer billed, by name, as Lago held it when this was read."
     customerUrl: "The billed customer's website, as Lago holds it."
     # Complete: the five states Lago's API can return.
     invoiceStatus:
       values: [finalized, draft, voided, failed, pending]
       description: "finalized: a real bill. draft: not issued yet. voided: cancelled after issue. failed, pending: Lago could not raise it yet. Nothing is owed unless finalized. Sent to Lago."
-    paymentStatus: >-
-      pending, succeeded or failed. Unpaid = pending or failed; succeeded = paid in full; failed =
-      collection was tried and did not work. An equality is sent to Lago. pending is where every
-      invoice starts, and stays until someone marks it paid or a collection fails.
-    overdue: { type: boolean, description: "True once the due day (dueOn) has passed, as of today, with the bill unpaid; due today is not overdue. For another day compare dueOn with it." }
+    paymentStatus:
+      required: true
+      description: >-
+        pending, succeeded or failed. Unpaid = pending or failed; succeeded = paid in full; failed =
+        collection was tried and did not work. An equality is sent to Lago. pending is where every
+        invoice starts, and stays until someone marks it paid or a collection fails.
+    overdue: { required: true, type: boolean, description: "True once the due day (dueOn) has passed, as of today, with the bill unpaid; due today is not overdue. For another day compare dueOn with it." }
     overdueInLago: { type: boolean, description: "Lago's own flag (payment_overdue), set by its daily job: it can lag days behind the due date, so use `overdue` for what is overdue." }
     disputeLostOn: { format: "ISO 8601 timestamp, UTC", description: "When the customer disputed the payment with their bank and won; empty when no dispute was lost." }
-    amountCents: { type: int, unit: cents, currency: currency, description: "Total billed incl. tax (10000 = 100.00); major units: `amount`. Sum per currency, never across. Range filters (>=, <=) are sent to Lago." }
-    amount: { type: float, currency: currency, description: "Total billed incl. tax, in major units (amountCents / 100). Sum per currency, never across." }
-    amountPaid: { type: float, currency: currency, description: "How much has been received, in major units: the whole amount once succeeded, else 0." }
-    amountPaidCents: { type: int, unit: cents, currency: currency, description: "How much has been received; in major units `amountPaid`. A succeeded invoice counts as paid in full; open-source Lago records no partial payments, so a pending or failed one reads 0." }
-    amountDueCents: { type: int, unit: cents, currency: currency, description: "What is still owed; 0 once succeeded, and 0 unless finalized. In major units `amountDue`." }
-    amountDue: { type: float, currency: currency, description: "What is still owed, in major units; 0 once succeeded, and 0 unless finalized." }
-    taxAmountCents: { type: int, unit: cents, currency: currency, description: "The tax inside amountCents; 0 when no tax applies." }
-    currency: "ISO 4217 code every amount on this invoice is in. An equality is sent to Lago."
+    amountCents: { required: true, type: int, unit: cents, currency: currency, description: "Total billed incl. tax (10000 = 100.00); major units: `amount`. Sum per currency, never across. Range filters (>=, <=) are sent to Lago." }
+    amount: { required: true, type: float, currency: currency, description: "Total billed incl. tax, in major units (amountCents / 100). Sum per currency, never across." }
+    amountPaid: { required: true, type: float, currency: currency, description: "How much has been received, in major units: the whole amount once succeeded, else 0." }
+    amountPaidCents: { required: true, type: int, unit: cents, currency: currency, description: "How much has been received; in major units `amountPaid`. A succeeded invoice counts as paid in full; open-source Lago records no partial payments, so a pending or failed one reads 0." }
+    amountDueCents: { required: true, type: int, unit: cents, currency: currency, description: "What is still owed; 0 once succeeded, and 0 unless finalized. In major units `amountDue`." }
+    amountDue: { required: true, type: float, currency: currency, description: "What is still owed, in major units; 0 once succeeded, and 0 unless finalized." }
+    taxAmountCents: { required: true, type: int, unit: cents, currency: currency, description: "The tax inside amountCents; 0 when no tax applies." }
+    currency: { required: true, description: "ISO 4217 code every amount on this invoice is in. An equality is sent to Lago." }
     issuedOn:
+      required: true
       format: yyyy-MM-dd
       description: >-
         The day Lago issued it: THE date for "issued in <period>", and the one every view's window
         is on. Lago's own subscription invoices carry their billing day; an invoice imported from
         another system carries the day it was imported, and that is accepted as its issue day.
         Bare-date bounds (>=, <=, =) are sent to Lago, so a window reads only its own pages.
-    dueOn: { format: yyyy-MM-dd, description: "The day payment is due by Lago's reckoning: issuedOn plus netPaymentTerm. Lago's clock, like issuedOn; a migrated book's own due date is the `due=` part of its `dates` metadata." }
+    dueOn: { required: true, format: yyyy-MM-dd, description: "The day payment is due by Lago's reckoning: issuedOn plus netPaymentTerm. Lago's clock, like issuedOn; a migrated book's own due date is the `due=` part of its `dates` metadata." }
     netPaymentTerm: { type: int, unit: days, description: "Days between issue and due date on this invoice." }
     businessIssuedOn: { format: yyyy-MM-dd, description: "The day it was issued by the BUSINESS'S clock: the `issued=` day of its `dates` metadata for an invoice migrated from another system, else issuedOn (Lago raised it, and Lago's day is the real one). Informational: windows are on issuedOn, which Lago filters; a filter on this one is applied after reading the whole book." }
     businessDueOn: { format: yyyy-MM-dd, description: "The day payment was due by the business's clock: the `due=` day of its `dates` metadata, else dueOn. Informational: windows and overdue are on Lago's dueOn." }
     businessPaidOn: { format: yyyy-MM-dd, description: "The day it was paid by the business's clock: the `paid=` day of its `dates` metadata. Empty while unpaid, and for an invoice Lago raised itself, since Lago records no payment date. Informational, like businessIssuedOn." }
-    createdAt: { format: "ISO 8601 timestamp, UTC", description: "When Lago created the record. Lago's clock." }
-    invoiceType: "subscription, one_off, add_on, credit, advance_charges or progressive_billing. subscription: one period of a subscription; one_off: raised by hand or API; credit: wallet credits bought. Sent to Lago."
-    sourceUrl: "Opens this invoice in Lago's UI."
+    createdAt: { required: true, format: "ISO 8601 timestamp, UTC", description: "When Lago created the record. Lago's clock." }
+    invoiceType: { required: true, description: "subscription, one_off, add_on, credit, advance_charges or progressive_billing. subscription: one period of a subscription; one_off: raised by hand or API; credit: wallet credits bought. Sent to Lago." }
+    sourceUrl: { required: true, description: "Opens this invoice in Lago's UI." }
     scopeKey: "Bookkeeping: the books scope this invoice was fetched under. Not a business fact."
   virtualJoins:
     - anchorLabel: LagoBooks
