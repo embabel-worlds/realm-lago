@@ -125,7 +125,7 @@
       "subscription.external_id",
       "subscription.plan_code"
      ],
-     "sensitive": "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead"
+     "sensitive": "it bills the customer from its start on, with tax added, and charges them by itself where Lago collects payments. Billing days that have passed when you approve aren't made up for. If that subscription id is already in use on another plan, Lago changes its plan instead"
     },
     "requestBody": {
      "content": {
@@ -165,7 +165,7 @@
          },
          "price": {
           "type": "string",
-          "description": "The plan's price, currency and interval, such as `99.00 USD monthly in advance, before tax`. Shown to the owner in the request; Lago ignores it."
+          "description": "The plan's price, currency and interval, such as `99.00 USD monthly in advance`, before tax. Shown to the owner in the request; Lago ignores it."
          },
          "minimum": {
           "type": "string",
@@ -181,7 +181,7 @@
          },
          "customer_time_zone": {
           "type": "string",
-          "description": "The customer's time zone in Lago, when a start is given and the zone isn't UTC: the start can be another day there, and Lago bills from that day. Shown to the owner in the request; Lago ignores it."
+          "description": "The customer's time zone in Lago, when a start is given and the zone isn't UTC: the start can be another day there, and Lago goes by that one. Shown to the owner in the request; Lago ignores it."
          },
          "subscription_id": {
           "type": "string",
@@ -216,7 +216,7 @@
            },
            "subscription_at": {
             "type": "string",
-            "description": "When it starts, ISO 8601, in UTC unless it names a zone. Omitted, it starts when the owner approves. A day in the past is billed from then."
+            "description": "When it starts, ISO 8601, in UTC unless it names a zone. Omitted, it starts when the owner approves. Billing days already past are not made up for."
            }
           }
          }
@@ -266,7 +266,7 @@
    "post": {
     "operationId": "lagoInvoiceVoid",
     "summary": "Void an invoice: write off what is owed on it",
-    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Prepaid credits the invoice used go back to the customer's wallet, and its coupons can be used again. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: the method reads it from Lago.",
+    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Prepaid credits the invoice used go back to the customer's wallet, and its coupons can be used again; credit notes it used and money paid on it do not come back. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: the method reads it from Lago.",
     "x-embabel-effect": {
      "approval": "always",
      "system": "Lago",
@@ -279,7 +279,7 @@
      "idempotencyKey": [
       "lago_id"
      ],
-     "sensitive": "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first"
+     "sensitive": "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, and pays nothing back, so check that first"
     },
     "parameters": [
      {
@@ -323,6 +323,14 @@
          "customer_can_use_again": {
           "type": "string",
           "description": "What the invoice took off with prepaid credits and coupons, such as `900.00 USD prepaid credits, 50.00 USD coupons`, when it did. A void puts the credits back in the customer's wallet, unless that is closed, and a coupon that is still offered can be used again. Shown to the owner in the request; Lago ignores it."
+         },
+         "customer_loses": {
+          "type": "string",
+          "description": "What the invoice took off with credit notes, such as `300.00 USD of credit notes`, when it did: a void doesn't give them back. Shown to the owner in the request; Lago ignores it."
+         },
+         "billed_again": {
+          "type": "string",
+          "description": "Only for a progressive billing invoice, which bills usage before its period ends: once it is void, the period's own invoice bills that usage. Shown to the owner in the request; Lago ignores it."
          }
         }
        }

@@ -140,7 +140,7 @@ describe("apis/lago-writes.json", () => {
     expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => !sometimes.includes(field)), "subscription"]);
     expect(subscription.required).toEqual(["external_customer_id", "plan_code", "external_id"]);
     expect(bodyOf("lagoInvoiceVoid").required).toEqual(["invoice_number", "customer", "customer_id", "amount_owed"]);
-    expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual([...bodyOf("lagoInvoiceVoid").required, "customer_can_use_again"]);
+    expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual([...bodyOf("lagoInvoiceVoid").required, "customer_can_use_again", "customer_loses", "billed_again"]);
     for (const field of [...Object.values(said), ...Object.values(bodyOf("lagoInvoiceVoid").properties)] as Json[]) expect(field.description).toMatch(/Shown to the owner in the request; Lago ignores it\.$/);
   });
 
@@ -153,7 +153,7 @@ describe("apis/lago-writes.json", () => {
         writes: "start billing a customer on a plan",
         reversible: "partly: it can be terminated, but invoices it has already generated stay",
         idempotencyKey: ["subscription.external_id", "subscription.plan_code"],
-        sensitive: "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead",
+        sensitive: "it bills the customer from its start on, with tax added, and charges them by itself where Lago collects payments. Billing days that have passed when you approve aren't made up for. If that subscription id is already in use on another plan, Lago changes its plan instead",
       },
       lagoInvoiceVoid: {
         approval: "always",
@@ -162,7 +162,7 @@ describe("apis/lago-writes.json", () => {
         writes: "void an invoice",
         reversible: "no: a void is final; the amount would have to be invoiced again",
         idempotencyKey: ["lago_id"],
-        sensitive: "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first",
+        sensitive: "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, and pays nothing back, so check that first",
       },
     });
   });

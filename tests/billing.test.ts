@@ -44,7 +44,7 @@ describe("LagoCustomer.subscribe", () => {
     const g = lago();
     expect(await customer(g).subscribe({ ...pro, name: "Acme Pro", startsAt: "2027-01-01" })).toEqual({ sent: false, status: "pending", request: "req_1", note: "it is pending", subscription: null });
     expect(g.lagobilling.lagoSubscriptionCreate.mock.calls).toEqual([[{ body: {
-      customer: "Acme", customer_id: "acme.example", plan: "Pro", plan_code: "pro", price: "99.00 USD monthly in advance, before tax",
+      customer: "Acme", customer_id: "acme.example", plan: "Pro", plan_code: "pro", price: "99.00 USD monthly in advance",
       starts: "2027-01-01 00:00 UTC", subscription_id: "deal-4054", invoice_text: "Acme Pro",
       subscription: { external_customer_id: "acme.example", plan_code: "pro", external_id: "deal-4054", name: "Acme Pro", subscription_at: "2027-01-01" },
     } }]]);
@@ -60,11 +60,11 @@ describe("LagoCustomer.subscribe", () => {
 
   it("states a price in its currency's own decimals, and that more is charged", async () => {
     for (const [plan, price] of [
-      [{ amount_currency: "JPY", interval: "yearly", pay_in_advance: false }, "9900 JPY yearly in arrears, before tax"],
-      [{ amount_currency: "KWD", charges: [{ code: "seats" }] }, "9.900 KWD monthly in advance, plus charges, before tax"],
-      [{ amount_currency: "HUF", fixed_charges: [{ code: "setup" }] }, "9900 HUF monthly in advance, plus charges, before tax"],
-      [{ amount_currency: "BHD" }, "9.900 BHD monthly in advance, before tax"],
-      [{ amount_currency: "CLF" }, "0.9900 CLF monthly in advance, before tax"],
+      [{ amount_currency: "JPY", interval: "yearly", pay_in_advance: false }, "9900 JPY yearly in arrears"],
+      [{ amount_currency: "KWD", charges: [{ code: "seats" }] }, "9.900 KWD monthly in advance, plus charges"],
+      [{ amount_currency: "HUF", fixed_charges: [{ code: "setup" }] }, "9900 HUF monthly in advance, plus charges"],
+      [{ amount_currency: "BHD" }, "9.900 BHD monthly in advance"],
+      [{ amount_currency: "CLF" }, "0.9900 CLF monthly in advance"],
     ] as const) {
       const g = lago({ plan: { ...PLAN, ...plan } });
       await customer(g).subscribe(pro);
@@ -75,14 +75,14 @@ describe("LagoCustomer.subscribe", () => {
   it("says what a plan bills at least, and that it starts with a trial", async () => {
     const g = lago({ plan: { ...PLAN, amount_cents: 0, minimum_commitment: { amount_cents: 500000 }, trial_period: 14.0 } });
     await customer(g).subscribe(pro);
-    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price: "0.00 USD monthly in advance, before tax", minimum: "5000.00 USD monthly", trial: "14 days from this id's first start" } });
+    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price: "0.00 USD monthly in advance", minimum: "5000.00 USD monthly", trial: "14 days from this id's first start" } });
     const plain = lago({ plan: { ...PLAN, trial_period: 0.0 } });
     await customer(plain).subscribe(pro);
     const [{ body }] = plain.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: object }];
     expect(Object.keys(body)).toEqual(["customer", "customer_id", "plan", "plan_code", "price", "starts", "subscription_id", "subscription"]);
   });
 
-  // Lago reads a day as midnight UTC, which is still the day before in New York, and bills from that day.
+  // Lago reads a day as midnight UTC, which is still the day before in New York, and goes by that day.
   it("says when a start day begins, and the customer's time zone where that can be another day", async () => {
     for (const [startsAt, zone, said] of [
       ["2027-01-01", "UTC", { starts: "2027-01-01 00:00 UTC" }],
@@ -234,6 +234,20 @@ describe("LagoInvoice.writeOff", () => {
       expect(body.customer_can_use_again).toBe(said);
       expect("customer_can_use_again" in body).toBe(said !== undefined);
       expect(said?.length ?? 0).toBeLessThanOrEqual(60);
+    }
+  });
+
+  // Lago's void gives back prepaid credits and coupons only, and a progressive invoice that is void no longer counts as billed.
+  it("says what the customer loses, and what Lago will bill again", async () => {
+    for (const [has, said] of [
+      [{ credit_notes_amount_cents: 30000 }, { customer_loses: "300.00 USD of credit notes" }],
+      [{ credit_notes_amount_cents: 0, invoice_type: "subscription" }, {}],
+      [{ invoice_type: "progressive_billing" }, { billed_again: "its usage, unless its period is invoiced already" }],
+    ] as const) {
+      const g = lago({ invoice: { ...INVOICE, ...has } });
+      await invoice(g).writeOff();
+      const [{ body }] = g.lagobilling.lagoInvoiceVoid.mock.calls[0] as [{ body: object }];
+      expect(body).toEqual({ invoice_number: "ACM-0042", customer: "Acme", customer_id: "acme.example", amount_owed: "1200.00 USD", ...said });
     }
   });
 

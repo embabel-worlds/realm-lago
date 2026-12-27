@@ -86,6 +86,9 @@ and `neighbors()`, which both have. Each command calls one of the realm's write 
 - A request shows 60 characters of a value. A longer id is shown by both its ends; the call sends it whole.
 - A void gives back more than the debt: Lago returns the prepaid credits the invoice used to the customer's wallet and lets its
   coupons be used again. The request says how much (`customer_can_use_again`).
+  Credit notes it used are not given back (`customer_loses`), and the usage on a progressive billing invoice is billed again with its period (`billed_again`).
+- What a request says is what the owner would decide differently on and can't see otherwise, one short field for each matter. What is true
+  of every call is in the operation's `sensitive` sentence, which the request ends with, or in the README.
 - `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
   the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.
 - Amounts are Lago's integers in the currency's own decimals (none for JPY, three for KWD).

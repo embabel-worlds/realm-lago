@@ -199,7 +199,9 @@ returns `subscription` too, once Lago has it.
 
 Before asking, each reads what Lago has now, not what the object says, and puts it in the request: the customer, with
 the plan, its price, any minimum and trial, and the start, or with the invoice's number, what is owed, and the prepaid credits and coupons it used. A void
-gives those back to the customer: Lago returns the credits to a wallet that is still open, and lets a coupon that is still offered be used again. It refuses an invoice that is
+gives those back to the customer: Lago returns the credits to a wallet that is still open, and lets a coupon that is still offered be used again. It
+gives back neither credit notes the invoice used nor money paid on it; the request says how much of the first. For a progressive billing invoice it says that
+the period's own invoice will bill that usage. It refuses an invoice that is
 paid, a draft, self-billed or owes nothing, and a subscription id in use on another plan or for another customer. A
 call fails, and nobody is asked, when a customer, their subscriptions, a plan or an invoice can't be read, whether Lago has none or doesn't answer,
 for a plan with no billing interval, and for a `startsAt` that isn't a day. Worlds gives the caller of a failed method no reason.
@@ -214,9 +216,19 @@ price, the amount owed or what the customer has on the plan has changed since, t
   Look at the invoice before approving one that has waited.
 - An invoice **voided** meanwhile stays as it is. Lago refuses the second void, and the request reads as unknown.
 - A subscription made here is billed by the calendar, Lago's default: periods begin on the 1st (a weekly plan's on Monday), and the first is a part of one.
-- A subscription given no `startsAt` starts when the owner approves. One with a day in the past is billed from that day.
+- A subscription given no `startsAt` starts when the owner approves.
+  **One with a day in the past is not billed back.** Lago sends its next invoice on the plan's next billing day, for that one period, and none for the
+  billing days already past when the owner approves. With a plan billed in advance, the price of the period running then isn't billed either,
+  so a start of today that is approved tomorrow bills no price for that period: leave `startsAt` out to start on the day of the yes.
   Lago starts a day at midnight UTC, which is still the day before for a customer in New York: give a time with its zone,
   such as `2027-01-01T00:00:00-05:00`. The request shows the customer's time zone.
+
+**What the request leaves out**, because it is how Lago is set up or the same every time:
+- Subscribing: tax is added to the price. Lago takes off the customer's coupons, credit notes and prepaid credits, and charges a customer who has a payment provider
+  as soon as an invoice is final, which is when it is made unless they have a grace period. A fixed charge billed in advance is invoiced at the start, even on a plan
+  billed in arrears or in its trial. The paid edition can also mail the invoice.
+- Voiding: a subscription goes on, and but for a progressive billing invoice nothing is invoiced again. Lago doesn't mail the customer. In v1.53 it doesn't stop a payment under way,
+  such as a bank debit, nor tell an accounting system it feeds.
 
 **A repeat of `subscribe`** is decided by `subscriptionId`. Two approved requests with one id and one plan make one
 subscription, and the second moves neither its start nor its name, though its request reads as approved. Two requests for one

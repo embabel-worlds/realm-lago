@@ -44,7 +44,7 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 | void an unpaid invoice, which can't be undone and gives the customer back the prepaid credits and coupons it used | `await i.writeOff()` | every time |
 
 `subscriptionId` is the business's own id for it, such as the deal's. Never make up another one to retry: two ids are two
-subscriptions, and both are billed. If the customer may be on the plan already, say so before you call: the request tells the owner, and the answer doesn't tell you. Without `startsAt` it starts when the owner approves.
+subscriptions, and both are billed. If the customer may be on the plan already, say so before you call: the request tells the owner, and the answer doesn't tell you. Without `startsAt` it starts when the owner approves. A `startsAt` in the past isn't billed back.
 
 Read `status` in the answer. `pending` means the owner has been asked and **nothing has gone out**: say it is waiting for
 their approval, never that it was done. The same call again is safe. It says `approved` (sent once, when they approved

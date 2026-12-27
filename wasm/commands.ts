@@ -26,7 +26,7 @@ export interface Subscription {
   subscriptionId: string;
   /** What the subscription is called on invoices. */
   name?: string;
-  /** When billing starts, as an ISO date or date-time; when the owner approves if omitted. A day begins at midnight UTC, and one in the past is billed from then. */
+  /** When billing starts, as an ISO date or date-time; when the owner approves if omitted. A day begins at midnight UTC. Billing days that have passed when the owner approves are not made up for. */
   startsAt?: string;
 }
 
@@ -133,7 +133,7 @@ function termsInWords(plan: Row): Row {
   const minimum = plan.minimum_commitment as Row | null | undefined;
   const trial = num(plan.trial_period) ?? 0;
   return {
-    price: `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${interval} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}, before tax`,
+    price: `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${interval} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}`,
     ...(minimum ? { minimum: `${inWords(minimum.amount_cents, plan.amount_currency, `the minimum of plan ${plan.code}`)} ${interval}` } : {}),
     // Lago counts them from the first subscription this customer had under the id, an ended one included.
     ...(trial > 0 ? { trial: `${trial} days from this id's first start` } : {}),
@@ -205,7 +205,7 @@ class Navigable extends Entity {
 export class LagoCustomerCommands extends Navigable {
   declare externalId: string;
 
-  /** Start billing this customer on a plan; a plan billed in advance is invoiced at once. If they have the plan already under another id, the request says so, and a yes bills them for both. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again with the same words sends nothing and says where that request stands; once Lago has the subscription, the answer is `status: "already"` with it, whatever name or start day is given. For an id in use on another plan it is `status: "refused"`: this never changes a plan. */
+  /** Start billing this customer on a plan; a plan billed in advance is invoiced as soon as it starts. If they have the plan already under another id, the request says so, and a yes bills them for both. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again with the same words sends nothing and says where that request stands; once Lago has the subscription, the answer is `status: "already"` with it, whatever name or start day is given. For an id in use on another plan it is `status: "refused"`: this never changes a plan. */
   async subscribe(subscription: Subscription): Promise<SubscribeOutcome> {
     const customerId = text(this.externalId);
     if (!customerId) throw new Error("this customer has no externalId, which Lago subscribes by");
@@ -270,10 +270,19 @@ function usableAgain(invoice: Row, called: string): string | null {
   return text(used.filter(([, cents]) => (num(cents) ?? 0) > 0).map(([what, cents]) => `${inWords(cents, invoice.currency, called)} ${what}`).join(", "));
 }
 
+/** What else a void does that depends on the invoice: it doesn't give back credit notes, and Lago bills again what a void progressive invoice had billed early. */
+function otherwiseInWords(invoice: Row, called: string): Row {
+  const lost = num(invoice.credit_notes_amount_cents) ?? 0;
+  return {
+    ...(lost > 0 ? { customer_loses: `${inWords(lost, invoice.currency, called)} of credit notes` } : {}),
+    ...(invoice.invoice_type === "progressive_billing" ? { billed_again: "its usage, unless its period is invoiced already" } : {}),
+  };
+}
+
 /** What billing can do to an invoice once found. */
 export class LagoInvoiceCommands extends Navigable {
   /**
-   * Write off what is owed: Lago voids the invoice, and nothing more is expected on it. The customer can use again the prepaid credits and coupons it took. Final; a void cannot be undone. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again sends nothing and says where that request stands; once Lago has it voided, the answer is `status: "already"`. For an invoice that is paid, not finalized or owes nothing, as Lago has it now, nobody is asked and it is `status: "refused"`, with the reason in `note`.
+   * Write off what is owed: Lago voids the invoice, and nothing more is expected on it. The customer can use again the prepaid credits and coupons it took, but gets back no credit note and nothing they paid on it. Final; a void cannot be undone. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again sends nothing and says where that request stands; once Lago has it voided, the answer is `status: "already"`. For an invoice that is paid, not finalized or owes nothing, as Lago has it now, nobody is asked and it is `status: "refused"`, with the reason in `note`.
    */
   async writeOff(): Promise<Outcome> {
     const id = text(this.id);
@@ -301,6 +310,7 @@ export class LagoInvoiceCommands extends Navigable {
         customer_id: idInWords(customerId),
         amount_owed: owes === whole ? owes : `${owes} of ${whole}`,
         ...(again ? { customer_can_use_again: again } : {}),
+        ...otherwiseInWords(invoice, called),
       },
     }));
   }
