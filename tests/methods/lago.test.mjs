@@ -26,6 +26,8 @@ test("a period starts on the anchor every interval, a short month's last day sta
   assert.equal(at("2024-02-29", "yearly", "2025-06-01"), "2025-02-28 2026-02-27 2026-02-28");
   assert.equal(at("2026-01-31", "quarterly", "2026-05-01"), "2026-04-30 2026-07-30 2026-07-31");
   assert.equal(at("2026-06-03", "weekly", "2026-06-12"), "2026-06-10 2026-06-16 2026-06-17");
+  assert.equal(at("2025-08-31", "semiannual", "2026-03-01"), "2026-02-28 2026-08-30 2026-08-31");
+  assert.equal(at("2026-06-03", "weekly", "2026-06-12", "calendar"), "2026-06-08 2026-06-14 2026-06-15"); // Mondays
   assert.equal(at("2026-01-15", "monthly", "2026-01-20", "calendar"), "2026-01-15 2026-01-31 2026-02-01");
   assert.deepEqual(periodAt("2026-06-15", "monthly", "anniversary", "2026-06-01"), { periodStart: null, periodEnd: null, renewsOn: "2026-07-15" });
   assert.throws(() => periodAt("2026-01-01", "fortnightly", "anniversary", "2026-02-01"), /no period length/);
@@ -113,6 +115,9 @@ test("collection reads attempts and the business's dates from the invoice's meta
   assert.deepEqual([c.dueOn, c.paidOn, c.daysLate, c.failedAttempts, c.paymentStatus], ["2026-01-31", "2026-02-10", 10, 1, "succeeded"]);
   assert.deepEqual(g.sent[0].params, { customer: "C-1", id: "x" });
   assertOwnReads(g);
+  const undated = stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus: "succeeded", overdue: false, key: "dates", value: "issued=2026-01-01;due=;paid=2026-02-10" }] }]]);
+  const u = await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, undated).collection();
+  assert.deepEqual([u.paidOn, u.dueOn, u.daysLate, u.attempts, u.refunds, u.disputes], ["2026-02-10", null, null, [], [], []]);
 });
 
 test("a subscription's annual value and renewals step by its plan's interval", async () => {
@@ -229,7 +234,7 @@ test("what is owed is never guessed from an invoice read in part or in words thi
     await assert.rejects(() => ask(method, { amountDue: -5 }), /A-1 reads -5/, method);
   }
   // Not overdue is a statement about the due day, so it needs one.
-  await assert.rejects(() => ask("standing", { overdue: null, dueOn: null }), /cannot say whether A-1 is overdue/);
+  for (const change of [{ overdue: null }, { dueOn: null }]) await assert.rejects(() => ask("standing", change), /cannot say whether A-1 is overdue/);
   // An unpaid invoice with nothing left on it puts nobody in arrears.
   const settled = await ask("standing", { overdue: true, dueOn: "2026-05-01", amountDue: 0 });
   assert.deepEqual([settled.standing, settled.outstanding, settled.reasons], ["good", [], ["nothing is unpaid"]]);
@@ -277,6 +282,21 @@ test("a price with no currency is no price, and a billing time that was not read
   for (const Cls of [LagoCustomer, LagoSubscription]) await assert.rejects(() => on(Cls, { billingTime: null }).renewals(), /not anniversary or calendar/);
 });
 
+test("a plan interval this realm does not know, or a start day that was not read, gives no figure and no date", async () => {
+  const sub = { id: "s", externalId: "s1", interval: "monthly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z" };
+  const on = (Cls, change) => instance(Cls, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ ...sub, ...change }] }]]));
+  await assert.rejects(() => on(LagoCustomer, { interval: "daily" }).exposure(), /cannot annualize s1/);
+  for (const Cls of [LagoCustomer, LagoSubscription]) {
+    await assert.rejects(() => on(Cls, { interval: "daily" }).renewals(), /cannot say when s1 renews|no period length/);
+    await assert.rejects(() => on(Cls, { subscriptionAt: null }).renewals(), /cannot say when s1 renews/);
+  }
+  // Only a subscription that has ended may go without its yearly value.
+  for (const interval of [null, "daily"]) {
+    for (const status of ["active", "pending", "incomplete"]) await assert.rejects(() => on(LagoSubscription, { interval, status }).annualValue(), /cannot annualize s1/, status);
+    for (const status of ["terminated", "canceled"]) assert.equal((await on(LagoSubscription, { interval, status }).annualValue()).annualValue, null, status);
+  }
+});
+
 test("an end or a plan change is named beside every yearly figure and period, as Lago has it now", async () => {
   const sub = { id: "s", externalId: "s1", interval: "yearly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z", endingOn: "2027-01-10T00:00:00Z", nextPlanCode: "basic" };
   const g = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_INVOICE]", { rows: [] }], ["MATCH", { rows: [sub] }]]);
@@ -322,9 +342,11 @@ test("an invoice with nothing left on it owes nothing, whatever currency it lack
 
 test("an invoice whose payment status this realm does not know is not called overdue", async () => {
   // The type's own `overdue` takes any status but succeeded as unpaid.
-  const odd = stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus: "processing", overdue: true }] }]]);
-  const c = await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, odd).collection();
-  assert.deepEqual([c.paymentStatus, c.overdue], ["processing", null]);
+  for (const paymentStatus of ["processing", null]) {
+    const odd = stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus, overdue: true }] }]]);
+    const c = await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, odd).collection();
+    assert.deepEqual([c.paymentStatus, c.overdue], [paymentStatus, null]);
+  }
 });
 
 test("no answer from a read that failed, was cut short, or did not find the record", async () => {
