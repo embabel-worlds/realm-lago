@@ -17,7 +17,8 @@ const held = (status: string) => ({ held: true, request: "req_1", requested: "re
 function lago(has: { customer?: object | null; plan?: object | null; active?: object[]; scheduled?: object[]; invoice?: object | null; answer?: object } = {}) {
   const found = (key: string, record: object | null) => vi.fn(async (_: object) => { if (!record) throw new Error("api-status"); return { [key]: record }; });
   const lagobilling = {
-    lagoCustomerShow: found("customer", has.customer === undefined ? CUSTOMER : has.customer),
+    // Lago's listing: an id it doesn't have is an empty list, not an error.
+    lagoCustomerShow: found("customers", has.customer === null ? [] : [has.customer ?? CUSTOMER]),
     lagoPlanShow: found("plan", has.plan === undefined ? PLAN : has.plan),
     lagoSubscriptionShow: found("subscriptions", has.active ?? []),
     lagoInvoiceShow: found("invoice", has.invoice === undefined ? INVOICE : has.invoice),
@@ -40,8 +41,8 @@ describe("LagoCustomer.subscribe", () => {
     const g = lago();
     expect(await customer(g).subscribe({ ...pro, name: "Acme Pro", startsAt: "2027-01-01" })).toEqual({ sent: false, status: "pending", request: "req_1", note: "it is pending", subscription: null });
     expect(g.lagobilling.lagoSubscriptionCreate.mock.calls).toEqual([[{ body: {
-      customer: "Acme", customer_id: "acme.example", plan: "Pro", plan_code: "pro", price: "99.00 USD monthly before tax, in advance",
-      starts: "2027-01-01", subscription_id: "deal-4054", invoice_text: "Acme Pro",
+      customer: "Acme", customer_id: "acme.example", plan: "Pro", plan_code: "pro", price: "99.00 USD monthly in advance, before tax",
+      starts: "2027-01-01 00:00 UTC", subscription_id: "deal-4054", invoice_text: "Acme Pro",
       subscription: { external_customer_id: "acme.example", plan_code: "pro", external_id: "deal-4054", name: "Acme Pro", subscription_at: "2027-01-01" },
     } }]]);
   });
@@ -56,13 +57,62 @@ describe("LagoCustomer.subscribe", () => {
 
   it("states a price in its currency's own decimals, and that more is charged", async () => {
     for (const [plan, price] of [
-      [{ amount_currency: "JPY", interval: "yearly", pay_in_advance: false }, "9900 JPY yearly before tax, in arrears"],
-      [{ amount_currency: "KWD", charges: [{ code: "seats" }] }, "9.900 KWD monthly before tax, plus charges, in advance"],
+      [{ amount_currency: "JPY", interval: "yearly", pay_in_advance: false }, "9900 JPY yearly in arrears, before tax"],
+      [{ amount_currency: "KWD", charges: [{ code: "seats" }] }, "9.900 KWD monthly in advance, plus charges, before tax"],
+      [{ amount_currency: "HUF", fixed_charges: [{ code: "setup" }] }, "9900 HUF monthly in advance, plus charges, before tax"],
+      [{ amount_currency: "BHD" }, "9.900 BHD monthly in advance, before tax"],
+      [{ amount_currency: "CLF" }, "0.9900 CLF monthly in advance, before tax"],
     ] as const) {
       const g = lago({ plan: { ...PLAN, ...plan } });
       await customer(g).subscribe(pro);
       expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price } });
     }
+  });
+
+  it("says what a plan bills at least, and that it starts with a trial", async () => {
+    const g = lago({ plan: { ...PLAN, amount_cents: 0, minimum_commitment: { amount_cents: 500000 }, trial_period: 14.0 } });
+    await customer(g).subscribe(pro);
+    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price: "0.00 USD monthly in advance, before tax", minimum: "5000.00 USD monthly", trial: "14 days" } });
+    const plain = lago({ plan: { ...PLAN, trial_period: 0.0 } });
+    await customer(plain).subscribe(pro);
+    const [{ body }] = plain.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: object }];
+    expect(Object.keys(body)).toEqual(["customer", "customer_id", "plan", "plan_code", "price", "starts", "subscription_id", "subscription"]);
+  });
+
+  // Lago reads a day as midnight UTC, which is still the day before in New York, and bills from that day.
+  it("says when a start day begins, and the customer's time zone where that can be another day", async () => {
+    for (const [startsAt, zone, said] of [
+      ["2027-01-01", "UTC", { starts: "2027-01-01 00:00 UTC" }],
+      ["2027-01-01", "America/New_York", { starts: "2027-01-01 00:00 UTC", customer_time_zone: "America/New_York" }],
+      ["2027-01-01T09:30", "UTC", { starts: "2027-01-01T09:30 UTC" }],
+      ["2027-01-01T00:00:00-05:00", "America/New_York", { starts: "2027-01-01T00:00:00-05:00", customer_time_zone: "America/New_York" }],
+    ] as const) {
+      const g = lago({ customer: { ...CUSTOMER, applicable_timezone: zone } });
+      await customer(g).subscribe({ ...pro, startsAt });
+      const [{ body }] = g.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: Record<string, unknown> }];
+      expect(body).toMatchObject({ ...said, subscription: { subscription_at: startsAt } });
+      expect("customer_time_zone" in body).toBe("customer_time_zone" in said);
+    }
+  });
+
+  // A request shows the first 60 characters of a value.
+  it("shows both ends of a long id, and sends it whole", async () => {
+    const long = (end: string) => `${"a".repeat(80)}-${end}`;
+    const g = lago({ customer: { external_id: long("east"), name: "Acme" }, plan: { ...PLAN, code: long("gold") } });
+    await customer(g, { externalId: long("east") }).subscribe({ planCode: long("gold"), subscriptionId: long("0001") });
+    const [{ body }] = g.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: Record<string, string> }];
+    for (const [field, end] of [["customer_id", "-east"], ["plan_code", "-gold"], ["subscription_id", "-0001"]]) {
+      expect(body[field]).toHaveLength(60);
+      expect(body[field].endsWith(end)).toBe(true);
+    }
+    expect(body.subscription).toEqual({ external_customer_id: long("east"), plan_code: long("gold"), external_id: long("0001") });
+  });
+
+  it("keeps the price of any plan within the 60 characters a request shows", async () => {
+    const g = lago({ plan: { ...PLAN, amount_cents: 99999999, interval: "semiannual", pay_in_advance: false, charges: [{ code: "seats" }] } });
+    await customer(g).subscribe(pro);
+    const [{ body }] = g.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: Record<string, string> }];
+    expect(body.price.slice(0, 60)).toContain("999999.99 USD semiannual in arrears, plus charges");
   });
 
   it("asks nobody for a subscription that is there, active or yet to start, and returns it", async () => {
@@ -98,7 +148,11 @@ describe("LagoCustomer.subscribe", () => {
       [{}, undefined, /planCode and a subscriptionId/],
       [{}, { ...pro, startsAt: "next month" }, /not an ISO date/],
       [{}, { ...pro, startsAt: "2027-02-30" }, /not an ISO date/],
-      [{ customer: null }, pro, /customer acme\.example could not be read.*nothing was sent/],
+      [{ customer: null }, pro, /Lago has no customer acme\.example.*nothing was sent/],
+      [{ customer: { ...CUSTOMER, external_id: "acme" } }, pro, /Lago has no customer acme\.example/],
+      // The request would show it as deal-4054, and Lago would bill it as a second subscription.
+      [{}, { ...pro, subscriptionId: "deal-4054\u200b" }, /characters that can't be seen/],
+      [{ plan: { ...PLAN, minimum_commitment: { amount_cents: null } } }, pro, /minimum of plan pro has no amount/],
       [{ plan: null }, pro, /plan pro could not be read.*nothing was sent/],
       [{ plan: { ...PLAN, amount_cents: null } }, pro, /plan pro has no amount/],
     ] as const) {
@@ -107,6 +161,14 @@ describe("LagoCustomer.subscribe", () => {
       nothingSent(g);
     }
     await expect(customer(lago(), { id: "l-1" }).subscribe(pro)).rejects.toThrow(/no externalId/);
+    const silent = lago();
+    silent.lagobilling.lagoSubscriptionShow.mockRejectedValue(new Error("api-status"));
+    await expect(customer(silent).subscribe(pro)).rejects.toThrow(/subscription deal-4054 could not be read.*nothing was sent/);
+    nothingSent(silent);
+    const partly = lago();
+    partly.realm.query.mockResolvedValue({ rows: [], warnings: ["PARTIAL_RESULT: the source failed"] } as never);
+    await expect(customer(partly).subscribe(pro)).rejects.toThrow(/could not be read in full/);
+    nothingSent(partly);
   });
 });
 
@@ -118,6 +180,19 @@ describe("LagoInvoice.writeOff", () => {
     const part = lago({ invoice: { ...INVOICE, total_due_amount_cents: 70000 } });
     await invoice(part).writeOff();
     expect(part.lagobilling.lagoInvoiceVoid.mock.calls[0][0]).toMatchObject({ body: { amount_owed: "700.00 USD of 1200.00 USD" } });
+  });
+
+  it("shows ids where Lago has no name or number", async () => {
+    const g = lago({ invoice: { ...INVOICE, number: null, customer: { external_id: "acme.example", name: "" } }, plan: { ...PLAN, name: "" }, customer: { ...CUSTOMER, name: null } });
+    await invoice(g).writeOff();
+    expect(g.lagobilling.lagoInvoiceVoid.mock.calls[0][0]).toMatchObject({ body: { invoice_number: "inv-9", customer: "acme.example" } });
+    await customer(g).subscribe(pro);
+    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { customer: "acme.example", plan: "pro" } });
+    const paid = lago({ invoice: { ...INVOICE, number: null, payment_status: "succeeded" } });
+    expect((await invoice(paid).writeOff()).note).toContain("invoice inv-9 is paid");
+    const long = lago({ invoice: { ...INVOICE, customer: { external_id: `${"a".repeat(80)}-east`, name: "Acme" } } });
+    await invoice(long).writeOff();
+    expect(long.lagobilling.lagoInvoiceVoid.mock.calls[0][0]).toMatchObject({ body: { customer_id: expect.stringMatching(/^a{29}….{25}-east$/) } });
   });
 
   it("asks nobody about an invoice that is void already", async () => {

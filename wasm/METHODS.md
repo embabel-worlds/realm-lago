@@ -80,7 +80,8 @@ and `neighbors()`, which both have. Each command calls one of the realm's write 
 - `subscribe` starts a subscription and never changes one. Lago takes an id in use on another plan as a change of
   plan, so that is refused here. An active subscription is looked up in Lago; one that has yet to start comes from the
   realm's own read, which may be five minutes old, and the request warns of the plan change for that case. Lago makes a customer it
-  doesn't have, so that is refused too.
+  doesn't have, so the call fails when Lago has none with that id.
+- A request shows 60 characters of a value. A longer id is shown by both its ends; the call sends it whole.
 - `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
   the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.
 - Amounts are Lago's integers in the currency's own decimals (none for JPY, three for KWD).

@@ -127,10 +127,17 @@ describe("apis/lago-writes.json", () => {
     }
   });
 
+  // Lago routes /customers/acme.example to the customer `acme`: a dot ends the id there. Its plans take one.
+  it("looks a customer up by a query parameter, not in the path", () => {
+    expect(writes.paths["/customers"].get.parameters).toMatchObject([{ name: "external_id", in: "query" }]);
+    expect(Object.keys(writes.paths).filter((path) => path.startsWith("/customers"))).toEqual(["/customers"]);
+  });
+
   // Lago's own fields are ids, which tell the owner nothing. It permits no field of these names, and does nothing with them.
   it("requires the words the owner is shown, and says that Lago ignores them", () => {
     const { subscription, ...said } = bodyOf("lagoSubscriptionCreate").properties;
-    expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => field !== "invoice_text"), "subscription"]);
+    const sometimes = ["minimum", "trial", "customer_time_zone", "invoice_text"];
+    expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => !sometimes.includes(field)), "subscription"]);
     expect(subscription.required).toEqual(["external_customer_id", "plan_code", "external_id"]);
     expect(bodyOf("lagoInvoiceVoid").required).toEqual(["invoice_number", "customer", "customer_id", "amount_owed"]);
     expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual(bodyOf("lagoInvoiceVoid").required);

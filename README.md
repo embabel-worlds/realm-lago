@@ -196,7 +196,7 @@ returns `subscription` too, once Lago has it.
 | it can't be right | false | `refused` | nobody was asked and nothing was sent; `note` says why |
 
 Before asking, each reads what Lago has now, not what the object says, and puts it in the request: the customer, with
-the plan, its price and the start, or with the invoice's number and what is owed. It refuses an invoice that is
+the plan, its price, any minimum and trial, and the start, or with the invoice's number and what is owed. It refuses an invoice that is
 paid, a draft, self-billed or owes nothing, and a subscription id in use on another plan or for another customer. A
 call fails, and nobody is asked, when a customer, plan or invoice can't be read, whether Lago has none or doesn't answer,
 and for a `startsAt` that isn't a day. Worlds gives the caller of a failed method no reason.
@@ -211,6 +211,8 @@ price or the amount owed has changed since, that is another request.
   Look at the invoice before approving one that has waited.
 - An invoice **voided** meanwhile stays as it is. Lago refuses the second void, and the request reads as unknown.
 - A subscription given no `startsAt` starts when the owner approves. One with a day in the past is billed from that day.
+  Lago starts a day at midnight UTC, which is still the day before for a customer in New York: give a time with its zone,
+  such as `2027-01-01T00:00:00-05:00`. The request shows the customer's time zone.
 
 **A repeat of `subscribe`** is decided by `subscriptionId`. Two approved requests with one id and one plan make one
 subscription, and the second moves neither its start nor its name, though its request reads as approved. Two ids are two subscriptions, both billed. Two requests for one

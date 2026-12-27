@@ -25,20 +25,20 @@
   }
  },
  "paths": {
-  "/customers/{external_id}": {
+  "/customers": {
    "get": {
     "operationId": "lagoCustomerShow",
-    "summary": "One customer as Lago has it now",
-    "description": "`customer` is the record.",
+    "summary": "The customer with an id, as Lago has it now",
+    "description": "`customers` holds it, or nothing. `/customers/{external_id}` is not used: Lago ends the id at a dot there, so `acme.example` would be the customer `acme`.",
     "parameters": [
      {
       "name": "external_id",
-      "in": "path",
+      "in": "query",
       "required": true,
       "schema": {
        "type": "string"
       },
-      "description": "The business's id for the customer."
+      "description": "EXACT: the business's id for the customer."
      }
     ],
     "responses": {
@@ -134,7 +134,7 @@
          },
          "customer_id": {
           "type": "string",
-          "description": "The same id as `subscription.external_customer_id`. Shown to the owner in the request; Lago ignores it."
+          "description": "The same id as `subscription.external_customer_id`, without its middle if it is long. Shown to the owner in the request; Lago ignores it."
          },
          "plan": {
           "type": "string",
@@ -142,19 +142,31 @@
          },
          "plan_code": {
           "type": "string",
-          "description": "The same code as `subscription.plan_code`. Shown to the owner in the request; Lago ignores it."
+          "description": "The same code as `subscription.plan_code`, without its middle if it is long. Shown to the owner in the request; Lago ignores it."
          },
          "price": {
           "type": "string",
-          "description": "The plan's price, currency and interval, such as `99.00 USD monthly before tax, in advance`. Shown to the owner in the request; Lago ignores it."
+          "description": "The plan's price, currency and interval, such as `99.00 USD monthly in advance, before tax`. Shown to the owner in the request; Lago ignores it."
+         },
+         "minimum": {
+          "type": "string",
+          "description": "What the plan bills at least, such as `500.00 USD monthly`, when it has a minimum. Shown to the owner in the request; Lago ignores it."
+         },
+         "trial": {
+          "type": "string",
+          "description": "How long the plan's price is not billed at first, such as `14 days`, when it has a trial. Shown to the owner in the request; Lago ignores it."
          },
          "starts": {
           "type": "string",
-          "description": "When billing starts: the same as `subscription.subscription_at`, or `when approved` without one. Shown to the owner in the request; Lago ignores it."
+          "description": "When billing starts: the same as `subscription.subscription_at`, with `UTC` where it names no zone, or `when approved` without one. Shown to the owner in the request; Lago ignores it."
+         },
+         "customer_time_zone": {
+          "type": "string",
+          "description": "The customer's time zone in Lago, when a start is given and the zone isn't UTC: the start can be another day there, and Lago bills from that day. Shown to the owner in the request; Lago ignores it."
          },
          "subscription_id": {
           "type": "string",
-          "description": "The same id as `subscription.external_id`. Shown to the owner in the request; Lago ignores it."
+          "description": "The same id as `subscription.external_id`, without its middle if it is long. Shown to the owner in the request; Lago ignores it."
          },
          "invoice_text": {
           "type": "string",
@@ -185,7 +197,7 @@
            },
            "subscription_at": {
             "type": "string",
-            "description": "When it starts, ISO 8601. Omitted, it starts when the owner approves. A day in the past is billed from then."
+            "description": "When it starts, ISO 8601, in UTC unless it names a zone. Omitted, it starts when the owner approves. A day in the past is billed from then."
            }
           }
          }
@@ -283,7 +295,7 @@
          },
          "customer_id": {
           "type": "string",
-          "description": "That customer's external id. Shown to the owner in the request; Lago ignores it."
+          "description": "That customer's external id, without its middle if it is long. Shown to the owner in the request; Lago ignores it."
          },
          "amount_owed": {
           "type": "string",

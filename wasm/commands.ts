@@ -26,7 +26,7 @@ export interface Subscription {
   subscriptionId: string;
   /** What the subscription is called on invoices. */
   name?: string;
-  /** When billing starts, as an ISO date or date-time; when the owner approves if omitted. A day in the past is billed from then. */
+  /** When billing starts, as an ISO date or date-time; when the owner approves if omitted. A day begins at midnight UTC, and one in the past is billed from then. */
   startsAt?: string;
 }
 
@@ -114,9 +114,28 @@ function inWords(cents: unknown, currency: unknown, what: string): string {
 
 function priceInWords(plan: Row): string {
   const some = (v: unknown) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
-  const more = some(plan.charges) || some(plan.fixed_charges) || some(plan.minimum_commitment) ? ", plus charges" : "";
-  return `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${text(plan.interval) ?? ""} before tax${more}, in ${plan.pay_in_advance === true ? "advance" : "arrears"}`;
+  const more = some(plan.charges) || some(plan.fixed_charges) ? ", plus charges" : "";
+  return `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${text(plan.interval) ?? ""} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}, before tax`;
 }
+
+/** What a plan bills whatever is used, and how long its price isn't billed, for the plans that have them. */
+function termsInWords(plan: Row): Row {
+  const minimum = plan.minimum_commitment as Row | null | undefined;
+  const trial = num(plan.trial_period) ?? 0;
+  return {
+    ...(minimum ? { minimum: `${inWords(minimum.amount_cents, plan.amount_currency, `the minimum of plan ${plan.code}`)} ${text(plan.interval) ?? ""}` } : {}),
+    ...(trial > 0 ? { trial: `${trial} days` } : {}),
+  };
+}
+
+/** An id as the request has room for it: Worlds shows 60 characters of a value, and long ids often differ only at the end. */
+function idInWords(id: string): string {
+  const all = [...id];
+  return all.length > 60 ? `${all.slice(0, 29).join("")}…${all.slice(-30).join("")}` : id;
+}
+
+/** Lago reads a day as its midnight, and a time without a zone, in UTC. */
+const startInWords = (at: string): string => (at.length === 10 ? `${at} 00:00 UTC` : /(?:Z|[+-]\d{2}:\d{2})$/.test(at) ? at : `${at} UTC`);
 
 /** A whole ISO day, with or without a time: Lago refuses anything else only after the owner has said yes. */
 function isMoment(v: string): boolean {
@@ -169,6 +188,7 @@ export class LagoCustomerCommands extends Navigable {
     const plan = text(subscription?.planCode);
     const id = text(subscription?.subscriptionId);
     if (!plan || !id) throw new Error("subscribe needs a planCode and a subscriptionId");
+    if (/[\p{Cc}\p{Cf}]/u.test(id)) throw new Error("the subscriptionId has characters that can't be seen, so it would read as another id");
     const name = text(subscription.name);
     const startsAt = text(subscription.startsAt);
     if (startsAt && !isMoment(startsAt)) throw new Error(`startsAt is not an ISO date or date-time: ${startsAt}`);
@@ -182,17 +202,22 @@ export class LagoCustomerCommands extends Navigable {
     }
 
     // Read first, because Lago makes a customer it doesn't have.
-    const customer = await lagoNow<Row>(`customer ${customerId}`, "customer", lago(this.gateway).lagoCustomerShow({ external_id: customerId }));
+    const customers = await lagoNow<Row[]>(`customer ${customerId}`, "customers", lago(this.gateway).lagoCustomerShow({ external_id: customerId }));
+    const customer = customers.find((c) => c.external_id === customerId);
+    if (!customer) throw new Error(`Lago has no customer ${customerId}. Nobody was asked and nothing was sent`);
+    const zone = text(customer.applicable_timezone);
     const priced = await lagoNow<Row>(`plan ${plan}`, "plan", lago(this.gateway).lagoPlanShow({ code: plan }));
     const answer = await lago(this.gateway).lagoSubscriptionCreate({
       body: {
         customer: text(customer.name) ?? customerId,
-        customer_id: customerId,
+        customer_id: idInWords(customerId),
         plan: text(priced.name) ?? plan,
-        plan_code: plan,
+        plan_code: idInWords(plan),
         price: priceInWords(priced),
-        starts: startsAt ?? "when approved",
-        subscription_id: id,
+        ...termsInWords(priced),
+        starts: startsAt ? startInWords(startsAt) : "when approved",
+        ...(startsAt && zone && zone !== "UTC" ? { customer_time_zone: zone } : {}),
+        subscription_id: idInWords(id),
         ...(name ? { invoice_text: name } : {}),
         subscription: {
           external_customer_id: customerId,
@@ -234,7 +259,7 @@ export class LagoInvoiceCommands extends Navigable {
       body: {
         invoice_number: text(invoice.number) ?? id,
         customer: text(customer.name) ?? customerId,
-        customer_id: customerId,
+        customer_id: idInWords(customerId),
         amount_owed: owes === whole ? owes : `${owes} of ${whole}`,
       },
     }));

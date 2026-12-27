@@ -59,7 +59,7 @@ const bind = (Klass, fields) => Object.assign(Object.assign(new Klass(), fields)
 const { LagoCustomer, LagoInvoice } = await import(pathToFileURL(process.env.HANDLERS).href);
 
 (async () => {
-  const tag = "verify-" + Date.now();
+  const tag = `verify-${Date.now()}.example`; // with a dot, which Lago takes in some paths and not in others
   // Setup through Lago directly: a plan billed in advance, an add-on, a customer.
   await http("POST", "/plans", { plan: { name: tag, code: tag, interval: "monthly", amount_cents: 10000, amount_currency: "USD", pay_in_advance: true } });
   await http("POST", "/add_ons", { add_on: { name: tag, code: tag, amount_cents: 5000, amount_currency: "USD" } });

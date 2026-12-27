@@ -396,7 +396,7 @@ test("the commands run as the host builds them, and call the API realm.ts declar
   const waiting = { held: true, status: "pending", request: "req_1", note: "it waits" };
   const g = stubGateway([["s.status = 'pending'", { rows: [] }]], { __apis: { lagobilling: {
     lagoSubscriptionShow: { subscriptions: [] },
-    lagoCustomerShow: { customer },
+    lagoCustomerShow: { customers: [customer] },
     lagoPlanShow: { plan: { code: "pro", name: "Pro", amount_cents: 9900, amount_currency: "USD", interval: "monthly", pay_in_advance: true } },
     lagoInvoiceShow: { invoice: { number: "N-1", status: "finalized", payment_status: "pending", total_amount_cents: 500, total_due_amount_cents: 500, currency: "USD", customer } },
     lagoSubscriptionCreate: waiting, lagoInvoiceVoid: waiting,
