@@ -275,7 +275,6 @@ test("a price with no currency is no price, and a billing time that was not read
   const v = await on(LagoSubscription, { currency: null, status: "terminated" }).annualValue();
   assert.deepEqual([v.price, v.annualValue], [null, null]);
   for (const Cls of [LagoCustomer, LagoSubscription]) await assert.rejects(() => on(Cls, { billingTime: null }).renewals(), /not anniversary or calendar/);
-  await assert.rejects(() => on(LagoSubscription, { status: null }).renewals(), /no status was read/);
 });
 
 test("an end or a plan change is named beside every yearly figure and period, as Lago has it now", async () => {
@@ -296,6 +295,36 @@ test("an end or a plan change is named beside every yearly figure and period, as
 test("whether an invoice is overdue is null when it was not read, not false", async () => {
   const ask = async (overdue) => (await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus: "pending", overdue }] }]])).collection()).overdue;
   assert.deepEqual([await ask(null), await ask(false), await ask(true)], [null, false, true]);
+});
+
+test("a subscription is answered for only by a status this realm knows", async () => {
+  const sub = { id: "s", externalId: "s1", interval: "monthly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z" };
+  const on = (Cls, change) => instance(Cls, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ ...sub, ...change }] }]]));
+  for (const status of [null, "paused"]) for (const method of ["annualValue", "renewals"]) await assert.rejects(() => on(LagoSubscription, { status })[method](), /cannot say whether s1 bills/, method);
+  for (const status of ["pending", "incomplete", "terminated", "canceled"]) assert.deepEqual((await on(LagoSubscription, { status }).renewals()).renewals, [], status);
+});
+
+test("a renewal is not given without its price, and a customer with none in the window needs no price", async () => {
+  const sub = { externalId: "s1", interval: "monthly", amount: 100, currency: "USD", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z" };
+  const on = (change) => instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["MATCH", { rows: [{ ...sub, ...change }] }]]));
+  const july = { from: "2026-07-01", to: "2026-07-31" };
+  for (const change of [{ amount: null }, { currency: null }]) {
+    await assert.rejects(() => on(change).renewals(july), /no price was read for s1/);
+    assert.deepEqual((await on(change).renewals({ from: "2026-07-01", to: "2026-07-02" })).renewals, []);
+  }
+});
+
+test("an invoice with nothing left on it owes nothing, whatever currency it lacks", async () => {
+  const settled = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE]", { rows: [{ number: "A-1", paymentStatus: "pending", amountDue: 0, currency: null }] }]]);
+  assert.deepEqual((await instance(LagoCustomer, { externalId: "C-1" }, settled).exposure()).owed, []);
+  assert.equal((await instance(LagoCustomer, { externalId: "C-1" }, settled).standing()).unpaidInvoices, 0);
+});
+
+test("an invoice whose payment status this realm does not know is not called overdue", async () => {
+  // The type's own `overdue` takes any status but succeeded as unpaid.
+  const odd = stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus: "processing", overdue: true }] }]]);
+  const c = await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, odd).collection();
+  assert.deepEqual([c.paymentStatus, c.overdue], ["processing", null]);
 });
 
 test("no answer from a read that failed, was cut short, or did not find the record", async () => {

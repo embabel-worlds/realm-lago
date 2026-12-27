@@ -119,6 +119,7 @@ function isUnpaid(r: Row): boolean {
   const status = text(r.paymentStatus);
   if (status === "succeeded") return false;
   if (status !== "pending" && status !== "failed") throw new Error(`cannot say what is owed: invoice ${text(r.number)} has the payment status ${status}`);
+  if (num(r.amountDue) === 0) return false;
   return owed(r).amount > 0;
 }
 
@@ -232,6 +233,7 @@ export class LagoCustomer extends LagoCustomerCommands {
       const at = periodAt(start, s.interval, s.billingTime, from);
       periods.push({ subscription: s.externalId, ...at, renewsOn: s.endingOn !== null && at.renewsOn > s.endingOn ? null : at.renewsOn, endingOn: s.endingOn, nextPlanCode: s.nextPlanCode });
       for (const renewsOn of renewalsBetween(start, s.interval, s.billingTime, from, to, s.endingOn)) {
+        if (s.price === null) throw new Error(`cannot say what renews on ${renewsOn}: no price was read for ${s.externalId}`);
         renewals.push({ renewsOn, subscription: s.externalId, product: s.product, planName: s.planName, interval: s.interval, price: s.price });
       }
     }
@@ -257,7 +259,8 @@ export class LagoInvoice extends LagoInvoiceCommands {
    * either day is not recorded), the payment attempts recorded, in order, with status, method and failure
    * code, the failed ones counted, refunds and disputes. An invoice Lago raised itself carries no metadata,
    * and Lago keeps at most five entries on any invoice: a part that is empty was not recorded here, which
-   * is not that nothing was tried, refunded or disputed. overdue is null when no due day was read.
+   * is not that nothing was tried, refunded or disputed. overdue goes by paymentStatus, even with nothing left
+   * owed, and is null when no due day, or no payment status this realm knows, was read.
    */
   @Reads()
   async collection() {
@@ -270,10 +273,11 @@ export class LagoInvoice extends LagoInvoiceCommands {
       { customer: customerKey(this.customerExternalId), id });
     if (rows.length === 0) throw new Error(`invoice ${text(this.number) ?? id} is not among ${this.customerExternalId}'s finalized invoices`);
     const h = history(uncapped(rows, "this invoice's metadata").filter((r) => text(r.key) !== null).map((r) => ({ key: String(r.key), value: String(r.value ?? "") })));
+    const paymentStatus = text(rows[0].paymentStatus);
     return {
       invoice: text(rows[0].number),
-      paymentStatus: text(rows[0].paymentStatus),
-      overdue: flag(rows[0].overdue),
+      paymentStatus,
+      overdue: ["pending", "succeeded", "failed"].includes(paymentStatus ?? "") ? flag(rows[0].overdue) : null,
       daysLate: h.paidOn && h.dueOn ? daysBetween(h.dueOn, h.paidOn) : null,
       ...h,
     };
@@ -300,6 +304,9 @@ async function subscriptionNow(gateway: unknown, self: { id?: unknown; externalI
   const own = id === null ? rows : rows.filter((r) => text(r.id) === id);
   if (own.length === 0) throw new Error(`Lago has no subscription ${externalId}${id === null ? "" : ` with the id ${id}`}, or it could not be read`);
   if (own.length > 1) throw new Error(`${own.length} subscriptions have the externalId ${externalId}, and the object has no id to say which; find it with a query that returns the whole subscription`);
+  // Both answers rest on whether it bills: a status this realm does not know could be either.
+  const status = text(own[0].status);
+  if (!["active", "pending", "incomplete", "terminated", "canceled"].includes(status ?? "")) throw new Error(`cannot say whether ${externalId} bills: the status read is ${status}`);
   return own[0];
 }
 
@@ -361,7 +368,6 @@ export class LagoSubscription extends Entity {
     const status = text(s.status);
     const interval = text(s.interval);
     const start = startDay(s.subscriptionAt, s.startedOn);
-    if (!status) throw new Error(`cannot say whether ${this.externalId} renews: no status was read`);
     const known = { window: { from, to }, status, interval, endingOn: day(s.endingOn), nextPlanCode: text(s.nextPlanCode) };
     if (status !== "active") return { ...known, renewals: [] as string[] };
     if (!start || !interval) throw new Error(`cannot say when ${this.externalId} renews: no start day or plan interval was read`);

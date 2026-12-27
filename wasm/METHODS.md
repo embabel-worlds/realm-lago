@@ -41,6 +41,7 @@ calls.
   paid dates, with how many days late it was paid. For a migrated book this lives only in the
   invoice's metadata, as delimited text. LagoInvoiceMetadata documents the format, and this method
   parses it. An empty part was not recorded, which is not that nothing was tried. Lago's own paymentStatus, and whether the invoice is overdue, are reported beside it.
+  Overdue there goes by paymentStatus alone, even with nothing left owed, and is null when it can't be told.
 
 What an invoice is still owed is its `amountDue`, so it has no method.
 
@@ -61,7 +62,7 @@ refused, and a customer, invoice or subscription it is called on is not read aga
 `{ amount, currency }`, and amounts are never added across currencies. A window is `{ from, to }` in days and is at most three years. A method whose read did
 not complete throws instead of answering from part of the data, and so does one that finds nothing for a customer Lago doesn't have. Only warnings known to be plain advice are
 read past (`ADVICE` in `wasm/read.ts`); any other, a new one included, refuses the answer. So does an amount,
-currency, due day or payment status a figure needs that was missing or that this realm does not know.
+currency, due day, payment status or subscription status an answer needs that was missing or that this realm does not know.
 
 ## Commands
 
