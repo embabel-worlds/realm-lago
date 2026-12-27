@@ -140,7 +140,7 @@ describe("apis/lago-writes.json", () => {
     expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => !sometimes.includes(field)), "subscription"]);
     expect(subscription.required).toEqual(["external_customer_id", "plan_code", "external_id"]);
     expect(bodyOf("lagoInvoiceVoid").required).toEqual(["invoice_number", "customer", "customer_id", "amount_owed"]);
-    expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual(bodyOf("lagoInvoiceVoid").required);
+    expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual([...bodyOf("lagoInvoiceVoid").required, "customer_can_use_again"]);
     for (const field of [...Object.values(said), ...Object.values(bodyOf("lagoInvoiceVoid").properties)] as Json[]) expect(field.description).toMatch(/Shown to the owner in the request; Lago ignores it\.$/);
   });
 

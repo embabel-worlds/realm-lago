@@ -173,7 +173,7 @@
          },
          "trial": {
           "type": "string",
-          "description": "How long the plan's price is not billed at first, such as `14 days`, when it has a trial. Shown to the owner in the request; Lago ignores it."
+          "description": "How long the plan's price is not billed at first, such as `14 days from this id's first start`, when it has a trial. For an id this customer had before, Lago counts from when that one started. Shown to the owner in the request; Lago ignores it."
          },
          "starts": {
           "type": "string",
@@ -266,7 +266,7 @@
    "post": {
     "operationId": "lagoInvoiceVoid",
     "summary": "Void an invoice: write off what is owed on it",
-    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: the method reads it from Lago.",
+    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Prepaid credits the invoice used go back to the customer's wallet, and its coupons can be used again. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: the method reads it from Lago.",
     "x-embabel-effect": {
      "approval": "always",
      "system": "Lago",
@@ -319,6 +319,10 @@
          "amount_owed": {
           "type": "string",
           "description": "What is still owed on it, with its currency, such as `1200.00 USD`. Shown to the owner in the request; Lago ignores it."
+         },
+         "customer_can_use_again": {
+          "type": "string",
+          "description": "What the invoice took off with prepaid credits and coupons, such as `900.00 USD prepaid credits, 50.00 USD coupons`, when it did. A void puts the credits back in the customer's wallet, unless that is closed, and a coupon that is still offered can be used again. Shown to the owner in the request; Lago ignores it."
          }
         }
        }

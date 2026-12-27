@@ -84,6 +84,8 @@ and `neighbors()`, which both have. Each command calls one of the realm's write 
 - Another `subscriptionId` on a plan the customer has already is asked for, with that said in the request (`already_on_this_plan`), because it
   is the likeliest way to bill twice and is sometimes meant. When Lago's list isn't whole, the request says it could not be checked.
 - A request shows 60 characters of a value. A longer id is shown by both its ends; the call sends it whole.
+- A void gives back more than the debt: Lago returns the prepaid credits the invoice used to the customer's wallet and lets its
+  coupons be used again. The request says how much (`customer_can_use_again`).
 - `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
   the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.
 - Amounts are Lago's integers in the currency's own decimals (none for JPY, three for KWD).

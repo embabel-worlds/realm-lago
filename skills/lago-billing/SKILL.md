@@ -41,7 +41,7 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 | To | Call | Asks the owner? |
 |---|---|---|
 | bill the customer on a plan | `await c.subscribe({ planCode, subscriptionId })`, with `name` (printed on invoices) and `startsAt` (`YYYY-MM-DD`) if wanted | every time |
-| void an unpaid invoice, which can't be undone | `await i.writeOff()` | every time |
+| void an unpaid invoice, which can't be undone and gives the customer back the prepaid credits and coupons it used | `await i.writeOff()` | every time |
 
 `subscriptionId` is the business's own id for it, such as the deal's. Never make up another one to retry: two ids are two
 subscriptions, and both are billed. If the customer may be on the plan already, say so before you call: the request tells the owner, and the answer doesn't tell you. Without `startsAt` it starts when the owner approves.

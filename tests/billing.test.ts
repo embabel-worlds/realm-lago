@@ -75,7 +75,7 @@ describe("LagoCustomer.subscribe", () => {
   it("says what a plan bills at least, and that it starts with a trial", async () => {
     const g = lago({ plan: { ...PLAN, amount_cents: 0, minimum_commitment: { amount_cents: 500000 }, trial_period: 14.0 } });
     await customer(g).subscribe(pro);
-    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price: "0.00 USD monthly in advance, before tax", minimum: "5000.00 USD monthly", trial: "14 days" } });
+    expect(g.lagobilling.lagoSubscriptionCreate.mock.calls[0][0]).toMatchObject({ body: { price: "0.00 USD monthly in advance, before tax", minimum: "5000.00 USD monthly", trial: "14 days from this id's first start" } });
     const plain = lago({ plan: { ...PLAN, trial_period: 0.0 } });
     await customer(plain).subscribe(pro);
     const [{ body }] = plain.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: object }];
@@ -217,6 +217,24 @@ describe("LagoInvoice.writeOff", () => {
     const part = lago({ invoice: { ...INVOICE, total_due_amount_cents: 70000 } });
     await invoice(part).writeOff();
     expect(part.lagobilling.lagoInvoiceVoid.mock.calls[0][0]).toMatchObject({ body: { amount_owed: "700.00 USD of 1200.00 USD" } });
+  });
+
+  // Voiding costs this too: Lago puts the prepaid credits back in the customer's wallet, and lets a coupon be used again.
+  it("says what the customer can use again once the invoice is void", async () => {
+    for (const [has, said] of [
+      [{ prepaid_credit_amount_cents: 90000, coupons_amount_cents: 5000 }, "900.00 USD prepaid credits, 50.00 USD coupons"],
+      [{ prepaid_credit_amount_cents: 999999999, coupons_amount_cents: 999999999 }, "9999999.99 USD prepaid credits, 9999999.99 USD coupons"],
+      [{ prepaid_credit_amount_cents: 90000, coupons_amount_cents: 0 }, "900.00 USD prepaid credits"],
+      [{ prepaid_credit_amount_cents: 0, coupons_amount_cents: 5000 }, "50.00 USD coupons"],
+      [{ prepaid_credit_amount_cents: 0, coupons_amount_cents: 0 }, undefined],
+    ] as const) {
+      const g = lago({ invoice: { ...INVOICE, ...has } });
+      await invoice(g).writeOff();
+      const [{ body }] = g.lagobilling.lagoInvoiceVoid.mock.calls[0] as [{ body: Record<string, string> }];
+      expect(body.customer_can_use_again).toBe(said);
+      expect("customer_can_use_again" in body).toBe(said !== undefined);
+      expect(said?.length ?? 0).toBeLessThanOrEqual(60);
+    }
   });
 
   it("shows ids where Lago has no name or number", async () => {

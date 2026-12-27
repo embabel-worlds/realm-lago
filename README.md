@@ -58,6 +58,8 @@ definition of "the same account", and a realm that kept a copy of it would drift
   - Set `LAGO_API_KEY` again under Settings → Keys, or install the realm again. An update connects no
     key to the new credential; until then `subscribe` and `writeOff` fail and nothing is sent. Reading goes on as
     before.
+  - If you edited the server URL in `apis/lago.json`, put the same one in the new `apis/lago-writes.json`, which comes with the
+    demo's. The methods write to the Lago it names.
   - `lago_lagoSubscriptionCreate` and `lago_lagoInvoiceVoid` are gone, and a routine that calls one fails: use
     `subscribe` and `writeOff`.
   - An agent's authority that names one of them says nothing about the methods, which are verbs of their own:
@@ -196,9 +198,10 @@ returns `subscription` too, once Lago has it.
 | it can't be right | false | `refused` | nobody was asked and nothing was sent; `note` says why |
 
 Before asking, each reads what Lago has now, not what the object says, and puts it in the request: the customer, with
-the plan, its price, any minimum and trial, and the start, or with the invoice's number and what is owed. It refuses an invoice that is
+the plan, its price, any minimum and trial, and the start, or with the invoice's number, what is owed, and the prepaid credits and coupons it used. A void
+gives those back to the customer: Lago returns the credits to a wallet that is still open, and lets a coupon that is still offered be used again. It refuses an invoice that is
 paid, a draft, self-billed or owes nothing, and a subscription id in use on another plan or for another customer. A
-call fails, and nobody is asked, when a customer, plan or invoice can't be read, whether Lago has none or doesn't answer,
+call fails, and nobody is asked, when a customer, their subscriptions, a plan or an invoice can't be read, whether Lago has none or doesn't answer,
 for a plan with no billing interval, and for a `startsAt` that isn't a day. Worlds gives the caller of a failed method no reason.
 
 A call doesn't wait for the owner: it returns `pending`. To see what they answered, open the request, or make the
@@ -218,7 +221,7 @@ price, the amount owed or what the customer has on the plan has changed since, t
 **A repeat of `subscribe`** is decided by `subscriptionId`. Two approved requests with one id and one plan make one
 subscription, and the second moves neither its start nor its name, though its request reads as approved. Two requests for one
 id on two plans, both approved, make one too, and Lago then changes its plan to the one approved last. Once a subscription has ended, Lago starts a new one
-under its id; the same call made again still answers for the old request, so use a new id.
+under its id and counts any trial from the first one's start; the same call made again still answers for the old request, so use a new id.
 
 **Two ids are two subscriptions**, both billed. That can be meant, so it isn't refused, but the request says when the
 customer has the plan already under another id: `already on this plan “as deal-1 since 2026-01-31, and 2 more”`, or

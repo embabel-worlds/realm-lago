@@ -135,7 +135,8 @@ function termsInWords(plan: Row): Row {
   return {
     price: `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${interval} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}, before tax`,
     ...(minimum ? { minimum: `${inWords(minimum.amount_cents, plan.amount_currency, `the minimum of plan ${plan.code}`)} ${interval}` } : {}),
-    ...(trial > 0 ? { trial: `${trial} days` } : {}),
+    // Lago counts them from the first subscription this customer had under the id, an ended one included.
+    ...(trial > 0 ? { trial: `${trial} days from this id's first start` } : {}),
   };
 }
 
@@ -263,10 +264,16 @@ export class LagoCustomerCommands extends Navigable {
   }
 }
 
+/** What a void gives the customer back beside the debt: `900.00 USD prepaid credits, 50.00 USD coupons`, or null. */
+function usableAgain(invoice: Row, called: string): string | null {
+  const used = [["prepaid credits", invoice.prepaid_credit_amount_cents], ["coupons", invoice.coupons_amount_cents]] as const;
+  return text(used.filter(([, cents]) => (num(cents) ?? 0) > 0).map(([what, cents]) => `${inWords(cents, invoice.currency, called)} ${what}`).join(", "));
+}
+
 /** What billing can do to an invoice once found. */
 export class LagoInvoiceCommands extends Navigable {
   /**
-   * Write off what is owed: Lago voids the invoice, and nothing more is expected on it. Final; a void cannot be undone. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again sends nothing and says where that request stands; once Lago has it voided, the answer is `status: "already"`. For an invoice that is paid, not finalized or owes nothing, as Lago has it now, nobody is asked and it is `status: "refused"`, with the reason in `note`.
+   * Write off what is owed: Lago voids the invoice, and nothing more is expected on it. The customer can use again the prepaid credits and coupons it took. Final; a void cannot be undone. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again sends nothing and says where that request stands; once Lago has it voided, the answer is `status: "already"`. For an invoice that is paid, not finalized or owes nothing, as Lago has it now, nobody is asked and it is `status: "refused"`, with the reason in `note`.
    */
   async writeOff(): Promise<Outcome> {
     const id = text(this.id);
@@ -285,6 +292,7 @@ export class LagoInvoiceCommands extends Navigable {
     const customer = (invoice.customer ?? {}) as Row;
     const customerId = text(customer.external_id);
     if (!customerId) throw notAsked(`${called} names no customer in Lago, so the owner could not see whose it is`);
+    const again = usableAgain(invoice, called);
     return outcome(await lago(this.gateway).lagoInvoiceVoid({
       lago_id: id,
       body: {
@@ -292,6 +300,7 @@ export class LagoInvoiceCommands extends Navigable {
         customer: text(customer.name) ?? customerId,
         customer_id: idInWords(customerId),
         amount_owed: owes === whole ? owes : `${owes} of ${whole}`,
+        ...(again ? { customer_can_use_again: again } : {}),
       },
     }));
   }
