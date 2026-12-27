@@ -16,7 +16,6 @@ interface QueryResult {
 
 interface RealmGateway {
   realm: { query(args: { cypher: string; params?: Record<string, unknown> }): Promise<QueryResult> };
-  views: Record<string, (args: Record<string, unknown>) => Promise<QueryResult>>;
 }
 
 /* The engine's words for an answer that is missing records, as opposed to advice about a query. */
@@ -26,8 +25,13 @@ const INCOMPLETE =
 /** Every statement a method sends ends in this, the most rows a realm's own read may return. */
 export const CAP = 512;
 
+/* Said when the source holds no such record. Beside no rows it is the answer: a customer with no
+   active subscription, say. Beside rows, something they lead to is missing, and that is a gap. */
+const NOT_FOUND = /^PARTIAL_RESULT: NOT_FOUND\b/;
+
 function complete(result: QueryResult, what: string): Row[] {
-  const problems = (result?.warnings ?? []).map(String).filter((w) => INCOMPLETE.test(w));
+  const none = (result?.rows ?? []).length === 0;
+  const problems = (result?.warnings ?? []).map(String).filter((w) => INCOMPLETE.test(w) && !(none && NOT_FOUND.test(w)));
   if (problems.length > 0) throw new Error(`${what} could not be read in full, so no answer is given: ${problems.join(" | ")}`);
   return result?.rows ?? [];
 }
@@ -35,11 +39,6 @@ function complete(result: QueryResult, what: string): Row[] {
 /** The rows of one read of this realm's own types; `what` names it in the error a failed read raises. */
 export async function read(gateway: unknown, what: string, cypher: string, params: Record<string, unknown>): Promise<Row[]> {
   return complete(await (gateway as RealmGateway).realm.query({ cypher, params }), what);
-}
-
-/** The rows of one of this realm's own views. */
-export async function view(gateway: unknown, name: string, args: Record<string, unknown>): Promise<Row[]> {
-  return complete(await (gateway as RealmGateway).views[name](args), `the view ${name}`);
 }
 
 /** Refuses an answer that may have been cut at the cap, rather than present the first 512 as all. */

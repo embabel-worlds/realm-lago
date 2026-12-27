@@ -1,11 +1,8 @@
 /*
- * What billing can do to a Lago customer or invoice, carried over unchanged from src/api/
- * (customer.ts, invoice.ts and lago.ts), where the compiled bundle declares them. A realm.ts realm
- * builds its types from wasm/handlers.ts and not from that bundle, so the same commands live here
- * too, with the same names, arguments, doc comments and Lago calls; the types in handlers.ts extend
- * these classes. Each calls one of the realm's write operations in apis/lago.json.
+ * What billing can do to a Lago customer or invoice. The types in handlers.ts extend these classes.
+ * Each command calls one of the realm's write operations in apis/lago.json, and both move money.
  */
-import { Entity } from "@embabel/realm-types";
+import { Entity, Reads } from "@embabel/realm-types";
 
 export interface Subscription {
   /** The plan to bill on, by its code in Lago. */
@@ -41,17 +38,14 @@ interface Neighbor {
 const lago = (gateway: unknown) => (gateway as { lago: Record<string, (args: unknown) => Promise<any>> }).lago;
 const kg = (gateway: unknown) => (gateway as { kg: { neighbors(args: unknown): Promise<Neighbor[]> } }).kg;
 
-/*
- * Graph navigation, as every compiled-tier type inherited it. neighbors() only reads, but it is not
- * declared `@Reads()`: the host's bundler removes that decorator from wasm/handlers.ts alone, so in
- * this file it would reach the guest as syntax it cannot run and fail the realm's build.
- */
+/* Graph navigation, which customers and invoices share. */
 class Navigable extends Entity {
   declare id: string;
 
   /**
    * Who/what this entity is connected to, related to, or works with in the knowledge graph. Inherited by every pack type, so a new type is graph- navigable for free. Walks outward `hops` (1–3, default 1); optionally filter relationship types (CSV) and cap with `limit`. Returns the connected nodes nearest-first; empty if this node isn't persisted yet.
    */
+  @Reads()
   async neighbors(args?: { hops?: number; relTypes?: string; limit?: number }): Promise<Neighbor[]> {
     return kg(this.gateway).neighbors({ id: this.id, ...(args ?? {}) });
   }

@@ -12,6 +12,8 @@
  * A value is at most ~100 characters, so a long reason can arrive cut; `raw` is always the text.
  */
 
+import { day } from "./periods.ts";
+
 export interface Attempt {
   n: number;
   id: string | null;
@@ -55,7 +57,8 @@ export function history(pairs: { key: string; value: string }[]): History {
         const eq = field.indexOf("=");
         if (eq < 0) continue;
         const name = field.slice(0, eq).trim();
-        const when = field.slice(eq + 1).trim() || null;
+        // A part that is not a whole day reads as absent, as the invoice's business days do.
+        const when = day(field.slice(eq + 1));
         if (name === "issued") h.issuedOn = when;
         else if (name === "due") h.dueOn = when;
         else if (name === "paid") h.paidOn = when;

@@ -10,10 +10,11 @@ calls.
 **LagoCustomer**:
 
 - `standing()` says whether the customer is in good standing or in arrears, and gives the reasons.
-  The rules are the realm's own. Unpaid means paymentStatus is pending or failed. Failed means
-  collection was tried and did not work. Lago's `overdue` flag means the due date has passed with
-  the invoice unpaid. A lost dispute is recorded on the invoice. In arrears means at least one
-  unpaid invoice that Lago flags overdue, and `since` is the oldest such due date. The method also
+  The rules are the realm's own. Unpaid means a finalized invoice whose paymentStatus is pending or
+  failed. Failed means collection was tried and did not work. Overdue means its due day has passed,
+  as of today, with it unpaid; due today is not overdue, and Lago's own flag, which lags, is not used.
+  A lost dispute is recorded on the invoice. In arrears means at least one
+  overdue invoice, and `since` is the oldest such due date. The method also
   reports, per currency, the arrears, the total still owed, the failed collections and the lost
   disputes. Dates are Lago's clock. A migrated invoice's own dates are in its `collection()`.
 - `exposure()` says what the business stands to lose if this customer leaves, as the vocabulary
@@ -37,24 +38,29 @@ calls.
   attempt in order, the failed attempts, refunds, disputes, and the business's own issue, due and
   paid dates, with how many days late it was paid. For a migrated book this lives only in the
   invoice's metadata, as delimited text. LagoInvoiceMetadata documents the format, and this method
-  parses it. Lago's own paymentStatus and overdue flag are reported beside it.
-- `outstanding()` comes from the vocabulary.
+  parses it. Lago's own paymentStatus, and whether the invoice is overdue, are reported beside it.
+
+What an invoice is still owed is its `amountDue`, so it has no method.
 
 **LagoSubscription**:
 
 - `annualValue()` gives the subscription's price annualized through its plan's interval, with the
-  plan it is on.
-- `renewals({from, to})` gives every period start (renewal) inside a window, by the same rule.
+  plan it is on and its `status`: only an active one is recurring revenue. After a plan change two
+  subscriptions share an external id, so it goes by Lago's id.
+- `renewals({from, to})` gives every period start (renewal) inside a window, by the same rule. A
+  subscription that isn't active has none.
 
-Writes are left out, and every method above is declared `@Reads()`: the host runs it with writes
-refused, and a customer, invoice or subscription it is called on is not read again after it. Money is `{ amount, currency }`, and amounts are never added across
-currencies. A window is `{ from, to }` in days and is at most three years. A method whose read did
+Every statement says which status it means: finalized invoices, and active subscriptions for a customer's
+figures. Every method above is declared `@Reads()`: the host runs it with writes
+refused, and a customer, invoice or subscription it is called on is not read again after it. Money is
+`{ amount, currency }`, and amounts are never added across currencies. A window is `{ from, to }` in days and is at most three years. A method whose read did
 not complete throws instead of answering from part of the data.
 
-## Carried over unchanged
+## Commands
 
-The realm's compiled bundle (src/api/, dist/) already gives its types commands, and `neighbors()` on
-every type. A realm.ts realm builds its types from wasm/handlers.ts instead of that bundle, so
-`wasm/commands.ts` carries the same commands over: same names, arguments and doc comments, calling
-the same write operations. With it, these types keep every method they had and gain the ones above.
-None of these commands is called while the methods are verified.
+`wasm/commands.ts` holds what billing can do to a customer (`subscribe`) and to an invoice (`writeOff`),
+and `neighbors()`, which both have. Each command calls one of the realm's write operations.
+`neighbors()` only reads, and says so.
+
+The two that write don't work yet: Worlds refuses them before anything is sent. Use the operations
+`lagoSubscriptionCreate` and `lagoInvoiceVoid` instead; the README says why.

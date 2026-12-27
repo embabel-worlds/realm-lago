@@ -9,6 +9,10 @@
  * its doc comment. A method reads this realm's own types through `this.gateway.realm.query`, with
  * the customer's external id sent to Lago, so it costs one customer's calls and never the book.
  *
+ * HAS_INVOICE and HAS_SUBSCRIPTION reach every status, so each statement says which it means: a bill is
+ * finalized, and a subscription that bills is active. Overdue is the realm's own: past dueOn today and
+ * unpaid, not Lago's flag, which lags.
+ *
  * Every method here only reads, and says so with `@Reads()`: the host then dispatches it with writes
  * refused and leaves the entity it was called on as it was, rather than reading it again afterwards.
  *
@@ -22,11 +26,11 @@ import { CAP, daysBetween, money, num, perCurrency, read, text, uncapped } from 
 import type { Money, Row } from "./read.ts";
 
 /*
- * One customer's invoices, through the customer's own door (lagoInvoicesByCustomer). The books' invoice door
+ * One customer's bills, through the customer's own door (lagoInvoicesByCustomer). The books' invoice door
  * filtered by customer reads the same rows but reports them as truncated against the whole book's total.
  */
 const INVOICES =
-  "MATCH (books:LagoBooks {scope:'all'})-[:HAS_CUSTOMER]->(c:LagoCustomer)-[:HAS_INVOICE]->(i:LagoInvoice) WHERE c.externalId = $customer";
+  "MATCH (books:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.customerExternalId = $customer AND i.invoiceStatus = 'finalized'";
 
 interface ActiveSubscription {
   externalId: string | null;
@@ -53,10 +57,10 @@ function annualize(amount: number | null, interval: string | null, currency: str
   return amount === null || perYear === undefined ? null : { amount: money(amount * perYear), currency };
 }
 
-/* A customer's ACTIVE subscriptions (HAS_SUBSCRIPTION reaches active ones only) with their plans. */
+/* A customer's ACTIVE subscriptions with their plans. */
 async function activeSubscriptions(gateway: unknown, customer: string): Promise<ActiveSubscription[]> {
   const rows = await read(gateway, "this customer's active subscriptions",
-    `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = $customer
+    `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = $customer AND s.status = 'active'
      OPTIONAL MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
      RETURN s.externalId AS externalId, s.product AS product, p.name AS planName, p.interval AS interval,
             s.amount AS amount, s.currency AS currency, s.endingOn AS endingOn,
@@ -93,9 +97,9 @@ export class LagoCustomer extends LagoCustomerCommands {
 
   /**
    * Whether this customer is in good standing or in arrears, with the reasons, by this realm's
-   * rules: unpaid is paymentStatus pending or failed; Lago's overdue flag is "its due date has
-   * passed with it unpaid"; failed is "collection was tried and did not work". In arrears is at
-   * least one unpaid invoice Lago flags overdue; since is the oldest such dueOn. Per currency:
+   * rules: unpaid is a finalized invoice whose paymentStatus is pending or failed; overdue is one
+   * whose due day (dueOn) has passed as of today, due today not included; failed is "collection was
+   * tried and did not work". In arrears is at least one overdue; since is the oldest such dueOn. Per currency:
    * arrears (overdue amountDue), outstanding (all amountDue), and the counts of failed collections
    * and lost disputes. Lago's clock: a migrated invoice's own dates are in its collection().
    */
@@ -180,7 +184,8 @@ export class LagoCustomer extends LagoCustomerCommands {
     const periods: { subscription: string | null; periodStart: string | null; periodEnd: string | null; renewsOn: string | null }[] = [];
     for (const s of subs) {
       const start = startDay(s.subscriptionAt, s.startedOn);
-      if (!start || !s.interval) continue;
+      // Left out, it would read as a subscription that does not renew.
+      if (!start || !s.interval || !(s.interval in PERIODS_PER_YEAR)) throw new Error(`cannot say when ${s.externalId} renews: no start day or plan interval was read`);
       const ending = day(s.endingOn);
       const at = periodAt(start, s.interval, s.billingTime, from);
       periods.push({ subscription: s.externalId, ...at, renewsOn: ending !== null && at.renewsOn > ending ? null : at.renewsOn });
@@ -195,7 +200,7 @@ export class LagoCustomer extends LagoCustomerCommands {
 
 /**
  * One finalized Lago invoice. Find a customer's with
- * `MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.customerExternalId = 'C-1042' RETURN i`.
+ * `MATCH (b:LagoBooks)-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.customerExternalId = 'C-1042' AND i.invoiceStatus = 'finalized' RETURN i`.
  */
 export class LagoInvoice extends LagoInvoiceCommands {
   declare id: string;
@@ -204,7 +209,7 @@ export class LagoInvoice extends LagoInvoiceCommands {
 
   /**
    * What collection has tried on this invoice and how it ended. Lago's own paymentStatus (pending,
-   * succeeded, failed) and overdue flag; and, from the invoice's metadata, which is where a
+   * succeeded, failed) and whether it is overdue (past dueOn today and unpaid); and, from the invoice's metadata, which is where a
    * migrated book keeps what Lago cannot (LagoInvoiceMetadata), the business's own issue, due and
    * paid dates, daysLate (paid after due, business clock; null while unpaid), every payment attempt
    * in order with its status, method and failure code, the failed attempts, refunds and disputes.
@@ -220,7 +225,7 @@ export class LagoInvoice extends LagoInvoiceCommands {
        RETURN i.number AS number, i.paymentStatus AS paymentStatus, i.overdue AS overdue, m.key AS key, m.value AS value LIMIT ${CAP}`,
       { customer: customerKey(this.customerExternalId), id });
     if (rows.length === 0) throw new Error(`invoice ${text(this.number) ?? id} is not among ${this.customerExternalId}'s finalized invoices`);
-    const h = history(rows.filter((r) => text(r.key) !== null).map((r) => ({ key: String(r.key), value: String(r.value ?? "") })));
+    const h = history(uncapped(rows, "this invoice's metadata").filter((r) => text(r.key) !== null).map((r) => ({ key: String(r.key), value: String(r.value ?? "") })));
     return {
       invoice: text(rows[0].number),
       paymentStatus: text(rows[0].paymentStatus),
@@ -233,9 +238,10 @@ export class LagoInvoice extends LagoInvoiceCommands {
 
 /**
  * One Lago subscription: a customer on a plan. Find a customer's with
- * `MATCH (b:LagoBooks)-[:HAS_ANY_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = 'C-1042' RETURN s`.
+ * `MATCH (b:LagoBooks)-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.customerExternalId = 'C-1042' RETURN s`.
  */
 export class LagoSubscription extends Entity {
+  declare id: string;
   declare externalId: string;
   declare amount: number;
   declare currency: string;
@@ -249,20 +255,26 @@ export class LagoSubscription extends Entity {
    * What this subscription is worth a year: its price per one period (amount, which "annualize
    * through the plan's interval, never by assuming monthly") times its plan's periods per year
    * (weekly 52, monthly 12, quarterly 4, semiannual 2, yearly 1), as money, with the plan it is on.
+   * status says whether it bills: only an active one is recurring revenue.
    */
   @Reads()
   async annualValue() {
     const externalId = text(this.externalId);
     if (!externalId) throw new Error("not a Lago subscription: the object has no externalId; find one with a query first");
     const rows = await read(this.gateway, "this subscription's plan",
-      `MATCH (books:LagoBooks {scope:'all'})-[:HAS_ANY_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.externalId = $externalId
+      `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.externalId = $externalId
        MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
-       RETURN p.code AS code, p.name AS name, p.interval AS interval, s.amount AS amount, s.currency AS currency LIMIT ${CAP}`, { externalId });
-    if (rows.length === 0) throw new Error(`no plan was found for subscription ${externalId}`);
-    const p = rows[0];
+       RETURN s.id AS id, s.status AS status, p.code AS code, p.name AS name, p.interval AS interval, s.amount AS amount, s.currency AS currency LIMIT ${CAP}`, { externalId });
+    // Lago gives the subscription a plan change starts the external id of the one it ends, so the id decides.
+    const id = text(this.id);
+    const own = id === null ? rows : rows.filter((r) => text(r.id) === id);
+    if (own.length === 0) throw new Error(`no plan was found for subscription ${externalId}`);
+    if (own.length > 1) throw new Error(`${own.length} subscriptions have the externalId ${externalId}, and the object has no id to say which; find it with a query that returns the whole subscription`);
+    const p = own[0];
     const interval = text(p.interval);
     const amount = num(p.amount);
     return {
+      status: text(p.status),
       plan: { code: text(p.code), name: text(p.name), interval, periodsPerYear: interval ? PERIODS_PER_YEAR[interval] ?? null : null },
       price: amount === null ? null : { amount, currency: text(p.currency) },
       annualValue: annualize(amount, interval, text(p.currency)),
@@ -273,16 +285,17 @@ export class LagoSubscription extends Entity {
    * When this subscription renews inside a window: every day it starts a new billing period, on
    * its anchor every plan interval (its start day for anniversary billing, clamped to a shorter
    * month's last day; the 1st for calendar billing), counted from the anchor, stopping where it is
-   * set to end (endingOn). from and to are days (YYYY-MM-DD); from is today's UTC day and to 365
-   * days after it when left out; at most three years.
+   * set to end (endingOn). Only an active subscription renews: any other has none. from and to are
+   * days (YYYY-MM-DD); from is today's UTC day and to 365 days after it when left out; at most three years.
    */
   @Reads()
   async renewals(args?: { from?: string; to?: string }) {
     const { from, to } = window(args?.from, args?.to, 365);
     const start = startDay(this.subscriptionAt, this.startedOn);
-    if (!start) return { window: { from, to }, interval: null, renewals: [] as string[] };
-    const interval = (await this.annualValue()).plan.interval;
+    if (!start) throw new Error(`cannot say when ${text(this.externalId) ?? "this subscription"} renews: the object has no start day; find it with a query that returns the whole subscription`);
+    const { status, plan: { interval } } = await this.annualValue();
     if (!interval) throw new Error(`subscription ${this.externalId}'s plan has no interval`);
+    if (status !== "active") return { window: { from, to }, interval, renewals: [] as string[] };
     return { window: { from, to }, interval, renewals: renewalsBetween(start, interval, this.billingTime, from, to, day(this.endingOn)) };
   }
 }
