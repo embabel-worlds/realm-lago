@@ -325,19 +325,22 @@ export class LagoSubscription extends Entity {
    * (weekly 52, monthly 12, quarterly 4, semiannual 2, yearly 1), as money, with the plan it is on.
    * status says whether it bills: only an active one is recurring revenue. annualValue is today's price for
    * a whole year: endingOn is the day it is set to end and nextPlanCode the plan it is set to move to, each null when
-   * there is none, so say so beside the figure. annualValue is null when no price or known interval was read,
-   * as for an ended subscription whose plan Lago has deleted.
+   * there is none, so say so beside the figure. annualValue is null only for an ended (terminated or
+   * canceled) subscription whose price or interval was not read, as when Lago has deleted its plan.
    */
   @Reads()
   async annualValue() {
     const p = await subscriptionNow(this.gateway, this);
     const interval = text(p.interval);
     const price = priceOf(p);
+    const status = text(p.status);
+    const annualValue = annualize(price, interval);
+    if (annualValue === null && status !== "terminated" && status !== "canceled") throw new Error(`cannot annualize ${this.externalId}: no plan interval or price was read`);
     return {
-      status: text(p.status),
+      status,
       plan: { code: text(p.code), name: text(p.name), interval, periodsPerYear: interval ? PERIODS_PER_YEAR[interval] ?? null : null },
       price,
-      annualValue: annualize(price, interval),
+      annualValue,
       endingOn: day(p.endingOn),
       nextPlanCode: text(p.nextPlanCode),
     };

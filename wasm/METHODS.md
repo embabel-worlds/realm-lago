@@ -50,7 +50,8 @@ What an invoice is still owed is its `amountDue`, so it has no method.
   plan it is on and its `status`: only an active one is recurring revenue. After a plan change two
   subscriptions share an external id, so it goes by Lago's id. `endingOn` and `nextPlanCode` are
   beside the figure, and both methods read them from Lago, not from the object. Deleting a plan in Lago
-  ends its subscriptions and leaves no interval to read, so theirs is null.
+  ends its subscriptions and leaves no interval to read, so theirs is null;
+  for any other subscription a missing price or interval is refused.
 - `renewals({from, to})` gives every period start (renewal) inside a window, by the same rule. A
   subscription that isn't active has none.
 
