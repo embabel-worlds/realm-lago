@@ -68,7 +68,7 @@ test("standing: in arrears on an unpaid invoice past its due day, with failed an
   assert.deepEqual(s.outstanding, [{ amount: 150.25, currency: "GBP" }, { amount: 10, currency: "USD" }]);
   assert.deepEqual(g.sent[0].params, { customer: "C-1" });
   assert.match(g.sent[0].cypher, /i\.invoiceStatus = 'finalized'/);
-  const good = stubGateway([["HAS_INVOICE", { rows: [{ paymentStatus: "pending", overdue: false, currency: "GBP", amountDue: 5 }] }]]);
+  const good = stubGateway([["HAS_INVOICE", { rows: [{ paymentStatus: "pending", overdue: false, dueOn: "2026-07-01", currency: "GBP", amountDue: 5 }] }]]);
   assert.equal((await instance(LagoCustomer, { externalId: "C-1" }, good).standing()).standing, "good");
   assertOwnReads(g);
 });
@@ -80,7 +80,7 @@ test("exposure annualizes active subscriptions through the plan's interval, per 
       { externalId: "s2", interval: "quarterly", amount: 300, currency: "USD" },
       { externalId: "s3", interval: "yearly", amount: 1000, currency: "EUR" },
     ] }],
-    ["paymentStatus IN", { rows: [{ currency: "USD", amountDue: 7 }] }],
+    ["HAS_INVOICE]", { rows: [{ number: "A-1", paymentStatus: "failed", currency: "USD", amountDue: 7 }] }],
   ]);
   const e = await instance(LagoCustomer, { externalId: "C-1" }, g).exposure();
   assert.deepEqual(e.annualRecurring, [{ amount: 2400, currency: "USD" }, { amount: 1000, currency: "EUR" }]);
@@ -99,7 +99,7 @@ test("renewals are every period start of the active subscriptions in the window"
   ] }]]);
   const r = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-07-01", to: "2026-09-30" });
   assert.deepEqual(r.renewals.map((x) => [x.renewsOn, x.subscription]), [["2026-07-22", "s1"], ["2026-07-31", "s3"], ["2026-08-22", "s1"], ["2026-08-31", "s3"], ["2026-09-22", "s1"], ["2026-09-30", "s3"]]);
-  assert.deepEqual(r.periods.find((p) => p.subscription === "s3"), { subscription: "s3", periodStart: "2026-06-30", periodEnd: "2026-07-30", renewsOn: "2026-07-31", nextPlanCode: null });
+  assert.deepEqual(r.periods.find((p) => p.subscription === "s3"), { subscription: "s3", periodStart: "2026-06-30", periodEnd: "2026-07-30", renewsOn: "2026-07-31", endingOn: null, nextPlanCode: null });
   const y = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-12-15", to: "2027-01-15" });
   assert.deepEqual(y.renewals.filter((x) => x.subscription === "s2").map((x) => x.renewsOn), ["2027-01-01"]);
 });
@@ -116,8 +116,8 @@ test("collection reads attempts and the business's dates from the invoice's meta
 });
 
 test("a subscription's annual value and renewals step by its plan's interval", async () => {
-  const g = stubGateway([["ON_PLAN", { rows: [{ code: "pro", name: "Pro", interval: "monthly", amount: 99, currency: "USD", status: "active" }] }]]);
-  const s = instance(LagoSubscription, { externalId: "s1", subscriptionAt: "2025-01-22T00:00:00Z", billingTime: "anniversary", endingOn: null }, g);
+  const g = stubGateway([["ON_PLAN", { rows: [{ code: "pro", name: "Pro", interval: "monthly", amount: 99, currency: "USD", status: "active", subscriptionAt: "2025-01-22T00:00:00Z", billingTime: "anniversary" }] }]]);
+  const s = instance(LagoSubscription, { externalId: "s1" }, g);
   assert.deepEqual((await s.annualValue()).annualValue, { amount: 1188, currency: "USD" });
   assert.deepEqual((await s.renewals({ from: "2026-07-01", to: "2026-09-30" })).renewals, ["2026-07-22", "2026-08-22", "2026-09-22"]);
   await assert.rejects(() => s.renewals({ from: "2026-01-01", to: "2030-01-01" }), /at most three years/);
@@ -125,10 +125,10 @@ test("a subscription's annual value and renewals step by its plan's interval", a
 
 test("two subscriptions of one external id, as a plan change leaves them, are told apart by Lago's id", async () => {
   const rows = [
-    { id: "old", status: "terminated", code: "basic", name: "Basic", interval: "monthly", amount: 10, currency: "USD" },
-    { id: "new", status: "active", code: "pro", name: "Pro", interval: "yearly", amount: 900, currency: "USD" },
+    { id: "old", status: "terminated", code: "basic", name: "Basic", interval: "monthly", amount: 10, currency: "USD", subscriptionAt: "2026-01-31T00:00:00Z", billingTime: "anniversary" },
+    { id: "new", status: "active", code: "pro", name: "Pro", interval: "yearly", amount: 900, currency: "USD", subscriptionAt: "2026-01-31T00:00:00Z", billingTime: "anniversary" },
   ];
-  const ask = (id) => instance(LagoSubscription, { ...(id ? { id } : {}), externalId: "s1", subscriptionAt: "2026-01-31T00:00:00Z", billingTime: "anniversary" }, stubGateway([["ON_PLAN", { rows }]]));
+  const ask = (id) => instance(LagoSubscription, { ...(id ? { id } : {}), externalId: "s1" }, stubGateway([["ON_PLAN", { rows }]]));
   const now = await ask("new").annualValue();
   assert.deepEqual([now.status, now.plan.code, now.annualValue], ["active", "pro", { amount: 900, currency: "USD" }]);
   assert.deepEqual([(await ask("old").annualValue()).annualValue.amount, (await ask("old").annualValue()).status], [120, "terminated"]);
@@ -158,7 +158,7 @@ test("figures keep their cents, and one currency is never added to another", asy
       { externalId: "s1", interval: "weekly", amount: 0.1, currency: "EUR" }, { externalId: "s2", interval: "semiannual", amount: 19.99, currency: "EUR" }, { externalId: "s3", interval: "yearly", amount: 19.99, currency: "USD" },
     ] }],
     ["i.amountDue AS amountDue", { rows: [
-      { paymentStatus: "pending", amountDue: 0.1, currency: "EUR" }, { paymentStatus: "failed", amountDue: 0.2, currency: "EUR" }, { paymentStatus: "pending", amountDue: 0.3, currency: "USD" },
+      { paymentStatus: "pending", amountDue: 0.1, overdue: false, dueOn: "2026-07-01", currency: "EUR" }, { paymentStatus: "failed", amountDue: 0.2, overdue: false, dueOn: "2026-07-01", currency: "EUR" }, { paymentStatus: "pending", amountDue: 0.3, overdue: false, dueOn: "2026-07-01", currency: "USD" },
     ] }],
   ]);
   const e = await instance(LagoCustomer, { externalId: "C-1" }, g()).exposure();
@@ -176,8 +176,8 @@ test("a date in the metadata that isn't a whole day reads as absent", async () =
 });
 
 test("a customer with nothing to find is answered as having none, and a record that leads nowhere is not", async () => {
-  const warnings = ["PARTIAL_RESULT: NOT_FOUND — (:LagoSubscription) with customerExternalId = 'C-1' was not found"];
-  const ask = (method, rows) => instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["MATCH", { rows, warnings }]]))[method]();
+  const warnings = ["PARTIAL_RESULT: NOT_FOUND — producer 'lagoPlanByCode' (anchor): (:LagoSubscription) with customerExternalId = 'C-1' was not found"];
+  const ask = (method, rows) => instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["MATCH", { rows, warnings }]]))[method]();
   assert.deepEqual(await ask("exposure", []), { annualRecurring: [], activeSubscriptions: [], owed: [] });
   assert.deepEqual((await ask("renewals", [])).renewals, []);
   assert.equal((await ask("standing", [])).standing, "good");
@@ -188,24 +188,86 @@ test("a customer with nothing to find is answered as having none, and a record t
     const quiet = stubGateway([["MATCH", { rows: planless }]]);
     await assert.rejects(() => instance(LagoCustomer, { externalId: "C-1" }, quiet)[method](), /cannot (annualize|say when) s1/, method);
   }
-  await assert.rejects(() => instance(LagoSubscription, { id: "s", externalId: "s1" }, stubGateway([])).renewals(), /s1 renews: the object has no start day/);
+  await assert.rejects(() => instance(LagoSubscription, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ id: "s", status: "active", interval: "monthly" }] }]])).renewals(), /s1 renews: no start day was read/);
+});
+
+test("no records are 'none' only for a customer Lago has", async () => {
+  // Lago answering 404 for a list, and an id it doesn't know, are both no rows and no warning.
+  const sub = { externalId: "s1", interval: "monthly", amount: 1, currency: "USD", billingTime: "anniversary", subscriptionAt: "2026-01-01T00:00:00Z" };
+  for (const [method, subs] of [["standing", []], ["exposure", []], ["exposure", [sub]], ["renewals", []]]) {
+    const g = stubGateway([["HAS_CUSTOMER]", { rows: [] }], ["HAS_SUBSCRIPTION]", { rows: subs }], ["HAS_INVOICE]", { rows: [] }]]);
+    await assert.rejects(() => instance(LagoCustomer, { externalId: "C-1" }, g)[method](), /Lago has no customer C-1, or could not be read/, method);
+    assert.deepEqual(g.sent.at(-1).params, { customer: "C-1" });
+    assertOwnReads(g);
+  }
 });
 
 test("a scheduled plan change is named beside renewals that leave it out", async () => {
   const sub = { id: "s", externalId: "s1", interval: "monthly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z", nextPlanCode: "basic-yearly" };
   const g = stubGateway([["MATCH", { rows: [sub] }]]);
   const r = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-07-01", to: "2026-07-31" });
-  assert.deepEqual(r.periods, [{ subscription: "s1", periodStart: "2026-06-15", periodEnd: "2026-07-14", renewsOn: "2026-07-15", nextPlanCode: "basic-yearly" }]);
+  assert.deepEqual(r.periods, [{ subscription: "s1", periodStart: "2026-06-15", periodEnd: "2026-07-14", renewsOn: "2026-07-15", endingOn: null, nextPlanCode: "basic-yearly" }]);
   assert.match(g.sent[0].cypher, /s\.nextPlanCode AS nextPlanCode/);
   assert.equal((await instance(LagoSubscription, sub, g).renewals()).nextPlanCode, "basic-yearly");
 });
 
 test("an amount that was not read is never answered as nothing owed", async () => {
   for (const method of ["standing", "exposure"]) {
-    const g = stubGateway([["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [{ number: "A-1", paymentStatus: "pending", overdue: true, dueOn: "2026-05-01", currency: "USD", amountDue: null }] }]]);
+    const g = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [{ number: "A-1", paymentStatus: "pending", overdue: true, dueOn: "2026-05-01", currency: "USD", amountDue: null }] }]]);
     await assert.rejects(() => instance(LagoCustomer, { externalId: "C-1" }, g)[method](), /no amount was read for invoice A-1/, method);
     assert.match(g.sent.at(-1).cypher, /i\.number AS number/);
   }
+});
+
+test("what is owed is never guessed from an invoice read in part or in words this realm does not know", async () => {
+  const invoice = { number: "A-1", paymentStatus: "pending", overdue: false, dueOn: "2026-07-01", currency: "USD", amountDue: 5 };
+  const ask = (method, change) => instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [{ ...invoice, ...change }] }]]))[method]();
+  for (const method of ["standing", "exposure"]) {
+    await assert.rejects(() => ask(method, { paymentStatus: "processing" }), /A-1 has the payment status processing/, method);
+    await assert.rejects(() => ask(method, { paymentStatus: null }), /A-1 has the payment status null/, method);
+    await assert.rejects(() => ask(method, { currency: null }), /no currency was read for invoice A-1/, method);
+    await assert.rejects(() => ask(method, { amountDue: -5 }), /A-1 reads -5/, method);
+  }
+  // Not overdue is a statement about the due day, so it needs one.
+  await assert.rejects(() => ask("standing", { overdue: null, dueOn: null }), /cannot say whether A-1 is overdue/);
+  // An unpaid invoice with nothing left on it puts nobody in arrears.
+  const settled = await ask("standing", { overdue: true, dueOn: "2026-05-01", amountDue: 0 });
+  assert.deepEqual([settled.standing, settled.outstanding, settled.reasons], ["good", [], ["nothing is unpaid"]]);
+  assert.deepEqual((await ask("exposure", { amountDue: 0 })).owed, []);
+  // The query must bring a status it does not know, for the method to refuse it.
+  const g = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [] }]]);
+  await instance(LagoCustomer, { externalId: "C-1" }, g).exposure();
+  assert.match(g.sent.find((s) => s.cypher.includes("HAS_INVOICE")).cypher, /i\.paymentStatus <> 'succeeded' OR i\.paymentStatus IS NULL/);
+});
+
+test("a price with no currency is no price, and a billing time that was not read gives no date", async () => {
+  const sub = { id: "s", externalId: "s1", interval: "monthly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z" };
+  const on = (Cls, change) => instance(Cls, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ ...sub, ...change }] }]]));
+  await assert.rejects(() => on(LagoCustomer, { currency: null }).exposure(), /cannot annualize s1/);
+  const v = await on(LagoSubscription, { currency: null }).annualValue();
+  assert.deepEqual([v.price, v.annualValue], [null, null]);
+  for (const Cls of [LagoCustomer, LagoSubscription]) await assert.rejects(() => on(Cls, { billingTime: null }).renewals(), /not anniversary or calendar/);
+  await assert.rejects(() => on(LagoSubscription, { status: null }).renewals(), /no status was read/);
+});
+
+test("an end or a plan change is named beside every yearly figure and period, as Lago has it now", async () => {
+  const sub = { id: "s", externalId: "s1", interval: "yearly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z", endingOn: "2027-01-10T00:00:00Z", nextPlanCode: "basic" };
+  const g = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_INVOICE]", { rows: [] }], ["MATCH", { rows: [sub] }]]);
+  const c = instance(LagoCustomer, { externalId: "C-1" }, g);
+  const named = (x) => [x.endingOn, x.nextPlanCode];
+  assert.deepEqual(named((await c.exposure()).activeSubscriptions[0]), ["2027-01-10", "basic"]);
+  const r = await c.renewals({ from: "2027-02-01" });
+  assert.deepEqual([...named(r.periods[0]), r.periods[0].renewsOn], ["2027-01-10", "basic", null]);
+  // The object is from before either was set; the answer is not.
+  const s = instance(LagoSubscription, { id: "s", externalId: "s1", subscriptionAt: "2020-06-01T00:00:00Z", billingTime: "calendar" }, g);
+  assert.deepEqual(named(await s.annualValue()), ["2027-01-10", "basic"]);
+  const own = await s.renewals({ from: "2026-01-01", to: "2028-01-01" });
+  assert.deepEqual([...named(own), own.status, own.renewals], ["2027-01-10", "basic", "active", []]);
+});
+
+test("whether an invoice is overdue is null when it was not read, not false", async () => {
+  const ask = async (overdue) => (await instance(LagoInvoice, { id: "x", customerExternalId: "C-1" }, stubGateway([["HAS_METADATA", { rows: [{ number: "L-1", paymentStatus: "pending", overdue }] }]])).collection()).overdue;
+  assert.deepEqual([await ask(null), await ask(false), await ask(true)], [null, false, true]);
 });
 
 test("no answer from a read that failed, was cut short, or did not find the record", async () => {
@@ -217,7 +279,13 @@ test("no answer from a read that failed, was cut short, or did not find the reco
   const row = { id: "s", interval: "monthly", amount: 1, currency: "USD", paymentStatus: "pending", amountDue: 1 };
   for (const [Cls, self, method] of methods) {
     const ask = (answer) => instance(Cls, self, stubGateway([["MATCH", answer]]))[method]();
-    for (const warning of ["PRODUCER_ERROR: Lago answered 500", "PARTIAL_RESULT: 20 pages were read", "COMPUTE_FAILED: overdue on 1 record", "UNLINKED_CHILDREN: 1 entry has no id", "FILTER_REJECTED: status"]) {
+    // A 404 from a list, and a warning this realm has never heard of, are refused with no rows too.
+    for (const warning of ["PARTIAL_RESULT: NOT_FOUND — producer 'lagoInvoicesAll' (lagoInvoicesList): HTTP 404", "SOMETHING_NEW: said by a later engine", "Some records could not be read."]) {
+      await assert.rejects(() => ask({ rows: [], warnings: [warning] }), /could not be read in full/, method);
+    }
+    await assert.rejects(() => ask({}), /could not be read, so no answer/, method);
+    for (const warning of ["PRODUCER_ERROR: Lago answered 500", "PARTIAL_RESULT: 20 pages were read", "COMPUTE_FAILED: overdue on 1 record", "UNLINKED_CHILDREN: 1 entry has no id", "FILTER_REJECTED: status",
+      "STALE_COPY: read an hour ago", "RESTRICTED_AT_SOURCE: status", "FIELDS_WITHHELD: amountDueCents", "PROPERTY_NOT_STORED: dueOn", "UNPUSHED_FILTER: status", "COMPARED_PROPERTY_ABSENT: paymentStatus", "RULE_VIOLATED: 1 record", "PARTIAL_RESULT: NOT_FOUND — producer 'lagoPlanByCode' (anchor): no plan"]) {
       await assert.rejects(() => ask({ rows: [row], warnings: [warning] }), /could not be read in full/, method);
     }
   }
@@ -227,6 +295,13 @@ test("no answer from a read that failed, was cut short, or did not find the reco
     await assert.rejects(() => instance(LagoCustomer, {}, full)[method](), /not a Lago customer/, method);
   }
   await assert.rejects(() => instance(LagoInvoice, { id: "x", number: "N-1", customerExternalId: "C-1" }, stubGateway([["MATCH", { rows: [] }]])).collection(), /N-1 is not among C-1's finalized invoices/);
+});
+
+test("advice about a read that was whole refuses nothing", async () => {
+  const warnings = ["FILTERED_IN_GRAPH: a cost note", "EMPTY_NOT_KEPT: a cost note", "AGGREGATE_NOT_PUSHED: a cost note", "PUSHDOWN_VALUE_UNMATCHED: a cost note", "AUDIT_TRAIL: one hop", "RULE_UNCHECKED: no record had it",
+    "These rows span 2 different `currency` values (USD, EUR). Do NOT add or average `amountDue` across rows when composing your answer"];
+  const rows = ["USD", "EUR"].map((currency) => ({ number: currency, paymentStatus: "pending", overdue: false, dueOn: "2026-07-01", currency, amountDue: 5 }));
+  assert.equal((await instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["MATCH", { rows, warnings }]])).standing()).outstanding.length, 2);
 });
 
 test("neighbors asks the graph about this record, and passes the options on", async () => {

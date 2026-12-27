@@ -45,7 +45,9 @@ function anchoredMonth(d: string, months: number, anchor: number): string {
 
 /** A subscription's billing anchor: its start day for anniversary billing, else the calendar's. */
 export function anchorOf(start: string, interval: string, billingTime: unknown): string {
-  if (String(billingTime ?? "").toLowerCase() !== "calendar") return start;
+  const billing = String(billingTime ?? "").toLowerCase();
+  if (billing === "anniversary") return start;
+  if (billing !== "calendar") throw new Error(`cannot say when it renews: the billing time read is '${billing}', not anniversary or calendar`);
   return interval === "weekly" ? "1970-01-05" : `${start.slice(0, 4)}-01-01`;
 }
 

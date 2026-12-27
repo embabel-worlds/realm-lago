@@ -28,13 +28,13 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 | Question | Call | Answer |
 |---|---|---|
 | "Is X in good standing / in arrears? since when?" | `await c.standing()` | `standing` good or in-arrears, `since`, `arrears` and `outstanding` per currency, overdue invoices, failed collections, `reasons` |
-| "What would we lose if X left? X's ARR? what do they owe?" | `await c.exposure()` | `annualRecurring` per currency, the active subscriptions behind it, `owed` per currency |
+| "What would we lose if X left? X's ARR? what do they owe?" | `await c.exposure()` | `annualRecurring` per currency, the active subscriptions behind it, `owed` per currency. It is today's price for a whole year: where a subscription has an `endingOn` or a `nextPlanCode`, say it is set to end or to change plan |
 | "When does X renew (as of a day)?" | `await c.renewals({ from, to })` | every renewal in the window — the day a new period STARTS (days `YYYY-MM-DD`; default today + 90 days) — with the price; `periods` gives the period `from` falls in and the next renewal after it, so pass the question's own "today" as `from`. Prices are today's plan's: a `nextPlanCode` there means a scheduled change these renewals leave out, so say so |
-| "What did collection try on invoice N?" | find `(b:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.invoiceStatus = 'finalized' AND i.number = $n`, then `await i.collection()` | attempts, refunds, disputes, the business's own issue/due/paid dates |
+| "What did collection try on invoice N?" | find `(b:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.invoiceStatus = 'finalized' AND i.number = $n`, then `await i.collection()` | attempts, refunds, disputes, the business's own issue/due/paid dates. An empty part was not recorded in Lago: say that, not that nothing was tried |
 | "What is invoice N still owed?" | read `i.amountDue`, `i.currency`, `i.overdue` and `i.dueOn` | no method: they are on the invoice |
-| "What is subscription S worth a year?" | `await s.annualValue()` | annualized price with its plan; `status` says whether it still bills |
+| "What is subscription S worth a year?" | `await s.annualValue()` | annualized price with its plan; `status` says whether it still bills; `endingOn` and `nextPlanCode` as for `exposure()` |
 
-Find and call in **one** script. Methods answer plain values; read the figures from them, do not recompute.
+Find and call in **one** script. Methods answer plain values; read the figures from them, do not recompute. A method that fails could not read enough to answer: say so, never that nothing is owed or due.
 
 ## Rules
 
