@@ -70,5 +70,19 @@ currency, due day, payment status or subscription status an answer needs that wa
 and `neighbors()`, which both have. Each command calls one of the realm's write operations.
 `neighbors()` only reads, and says so.
 
-The two that write don't work yet: Worlds refuses them before anything is sent. Use the operations
-`lagoSubscriptionCreate` and `lagoInvoiceVoid` instead; the README says why.
+- Both ask the owner every time, because both operations say `approval: always`. They return at once with
+  `sent: false` and `status: "pending"`; nothing is sent until the owner approves. The same call made again says what
+  became of it and never sends twice; if nobody answered in three days, it asks again.
+- Both first read from Lago what the owner has to know, uncached, and send it along in words, which Lago ignores.
+  What the object says of itself is not used: it may be old, or whatever the caller put there.
+- `subscribe` starts a subscription and never changes one. Lago takes an id in use on another plan as a change of
+  plan, so that is refused here. An active subscription is looked up in Lago; one that has yet to start comes from the
+  realm's own read, which may be five minutes old, and the request warns of the plan change for that case. Lago makes a customer it
+  doesn't have, so that is refused too.
+- `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
+  the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.
+- Amounts are Lago's integers in the currency's own decimals (none for JPY, three for KWD).
+- A refusal is returned as `status: "refused"` with its reason, not thrown: Worlds doesn't pass a thrown message on to
+  the caller. What can't be read, or a wrong argument, still throws.
+
+The README lists every `status` and what it means.

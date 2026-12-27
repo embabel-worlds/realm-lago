@@ -35,7 +35,32 @@ definition of "the same account", and a realm that kept a copy of it would drift
 
 - `apis/` — the Lago operations this realm uses, vendored and curated against Lago v1.53, each
   parameter described by what it was seen to do when called. A query parameter the spec does not
-  declare is never sent, so every filter a producer pushes is declared here.
+  declare is never sent, so every filter a producer pushes is declared here. What the producers read with is
+  the API `lago` (`apis.yml`, `lago.json`). The two operations that write are the API `lagobilling`
+  (`lago-writes.json`, declared in `realm.ts`), because a method may only call an API that `realm.ts`
+  declares and that isn't named after the realm. It also has four reads, with which the methods look up what
+  Lago holds just before they ask. The two writes:
+  - `lagoSubscriptionCreate` starts billing a customer on a plan. If that subscription id is already in use on
+    another plan, Lago changes its plan instead.
+  - `lagoInvoiceVoid` voids a finalized invoice, for good. Lago does this to a paid one too.
+
+  Each declares `x-embabel-effect`: what it changes, whether it can be undone, and what identifies a repeat.
+  Both say `approval: always`: the owner is asked before every one, whoever calls it and whatever they may do
+  otherwise, and whether it is called directly or by a method. Called directly, they are
+  `lagobilling_lagoSubscriptionCreate` and `lagobilling_lagoInvoiceVoid`.
+
+  Lago's own fields are ids, which don't tell the owner whose money it is. So both operations also take the
+  customer's name, the price or the amount owed and so on, in words, which the request shows and Lago ignores. The
+  methods fill them in from Lago. On a direct call they are what the caller wrote, or are missing if the caller left them
+  out, and nothing checks them: the ids decide, and the request says so. So use the methods.
+
+  **Updating from before 0.5.0:** their names began with `lago_`. A routine that calls an old name fails. An
+  agent's authority that names one no longer covers the operation, and its default applies instead: an agent that was
+  never to call `lago_lagoInvoiceVoid` may now ask the owner for it if its default is `act` or `request`. Nothing is sent without
+  the owner's yes, where before the owner's own call went out at once. To keep an agent from asking at all, name
+  all four: the two above, `lagocustomer_LagoCustomer_subscribe` and `lagoinvoice_LagoInvoice_writeOff`. The four
+  reads are new names as well: a rule on `lago_lagoInvoiceGet` doesn't cover `lagobilling_lagoInvoiceShow`. An agent
+  whose `reach` lists `lago` needs `lagobilling` too, and `lagocustomer` and `lagoinvoice` for the methods.
 - `types/` — `LagoBooks` (the door, one scope, default `all`), `LagoCustomerSearch` (a search
   by a term, so a customer named in a question costs one call), `LagoInvoiceSearch` (invoices by
   a term, so a named customer's invoices are one call), `LagoCustomer`
@@ -49,8 +74,8 @@ definition of "the same account", and a realm that kept a copy of it would drift
   (annualized through each plan's interval), `LagoSubscriptionsByStatus`, `LagoPaymentStatusCounts`,
   `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve globally across realms. Views return
   money in **major units**, per currency.
-- `realm.ts` — says that the classes in `wasm/` are this realm's types, and carries the realm's name,
-  version and description, which must match `realm.yml`. Everything else stays in the folders above.
+- `realm.ts` — says that the classes in `wasm/` are this realm's types, declares the API they write with, and
+  carries the realm's name, version and description, which must match `realm.yml`. Everything else stays in the folders above.
 - `wasm/` — the methods on a customer, an invoice and a subscription, in TypeScript. Worlds builds them to
   WebAssembly when the realm is installed, so no built file is kept here. `wasm/METHODS.md` says what each
   answers and why.
@@ -70,7 +95,7 @@ definition of "the same account", and a realm that kept a copy of it would drift
 - `stack/` — a disposable Lago in Docker with its first boot automated.
 - `seed/load_book.py` — loads the billing part of a product-neutral book. `--remove` deletes the
   customers and voids their unpaid invoices, but Lago never deletes a finalized invoice and a PAID
-  one cannot be voided — and this realm joins an invoice to its customer by external id, so a
+  one is left as it is — and this realm joins an invoice to its customer by external id, so a
   leftover would rejoin the customer a reload re-creates. Reseeding from nothing is a fresh Lago:
   recreate its volumes, then load.
 
@@ -142,9 +167,9 @@ it is found:
 | `LagoCustomer` | `standing()` | says whether the customer is in good standing or in arrears, since when and why, with what they owe per currency |
 | `LagoCustomer` | `exposure()` | their active subscriptions annualized, and what they owe now, per currency |
 | `LagoCustomer` | `renewals({from?, to?})` | every renewal in a window, and the period `from` falls in |
-| `LagoCustomer` | `subscribe({planCode, subscriptionId, name?, startsAt?})` | starts billing on a plan; the same `subscriptionId` again returns the subscription already there |
+| `LagoCustomer` | `subscribe({planCode, subscriptionId, name?, startsAt?})` | starts billing on a plan; asks the owner first. Once it is there, the same `subscriptionId` returns it |
 | `LagoInvoice` | `collection()` | what collection tried and how it ended, with an imported invoice's own dates |
-| `LagoInvoice` | `writeOff()` | voids an unpaid invoice; final, and refused for a paid one before Lago is asked |
+| `LagoInvoice` | `writeOff()` | voids an unpaid invoice, which is final; asks the owner first, and is refused for a paid one before they are asked |
 | `LagoSubscription` | `annualValue()` | its price annualized through its plan's interval |
 | `LagoSubscription` | `renewals({from?, to?})` | every renewal in a window |
 
@@ -153,18 +178,51 @@ Read with `gateway.cypher.query`, bind a row with `state.set`, and call the meth
 realm (`realm_refresh`), which builds it again. All but `subscribe` and `writeOff` only read, and are
 declared `@Reads()`, so Worlds runs them with writes refused.
 
-**`subscribe` and `writeOff` don't work yet.** Worlds refuses them before anything is sent, because this
-realm doesn't declare Lago's API in the form Worlds needs before a method may call it. Until it does, call
-the write operations themselves, `lagoSubscriptionCreate` and `lagoInvoiceVoid`. Each declares
-`x-embabel-effect`: what it changes, whether it can be undone, and what identifies a repeat. Both are
-`sensitive`, because both move money, so an agent asks a person before either even when its authority
-lets it act.
+The two that write return what became of the command: `{ sent, status, request, note }`, and `subscribe`
+returns `subscription` too, once Lago has it.
+
+| When | `sent` | `status` | |
+|---|---|---|---|
+| the owner has been asked | false | `pending` | nothing was sent; `request` is the id in Approvals |
+| they said yes, now or long ago | true | `approved` | it was sent at that moment, once, and not by this call |
+| they said no | false | `rejected` | nothing was sent; `note` carries their reason |
+| Lago gave no good answer after the yes | false | `unknown` | it may have been done: look in Lago |
+| Lago has it so already | true | `already` | nobody was asked and nothing was sent; `note` says what Lago has |
+| it can't be right | false | `refused` | nobody was asked and nothing was sent; `note` says why |
+
+Before asking, each reads what Lago has now, not what the object says, and puts it in the request: the customer, with
+the plan, its price and the start, or with the invoice's number and what is owed. It refuses an invoice that is
+paid, a draft, self-billed or owes nothing, and a subscription id in use on another plan or for another customer. A
+call fails, and nobody is asked, when a customer, plan or invoice can't be read, whether Lago has none or doesn't answer,
+and for a `startsAt` that isn't a day. Worlds gives the caller of a failed method no reason.
+
+A call doesn't wait for the owner: it returns `pending`. To see what they answered, open the request, or make the
+same call again: it asks nobody and sends nothing, and returns where that request stands, or `already` once Lago
+has it. Only a request nobody answered in three days, or one that could not be sent, is asked afresh. If the
+price or the amount owed has changed since, that is another request.
+
+**Between the asking and the yes** Lago's records can change, and an approved call is sent as it was asked for:
+- An invoice **paid** meanwhile is voided all the same, because Lago's API voids a paid invoice. The request says so.
+  Look at the invoice before approving one that has waited.
+- An invoice **voided** meanwhile stays as it is. Lago refuses the second void, and the request reads as unknown,
+  or as failed when the operation was called directly.
+- A subscription given no `startsAt` starts when the owner approves. One with a day in the past is billed from that day.
+
+**A repeat of `subscribe`** is decided by `subscriptionId`. Two approved requests with one id and one plan make one
+subscription, and the second moves neither its start nor its name, though its request reads as approved. Two ids are two subscriptions, both billed. Two requests for one
+id on two plans, both approved, make one too, and Lago then changes its plan to the one approved last. Once a subscription has ended, Lago starts a new one
+under its id; the same call made again still answers for the old request, so use a new id.
+
+Someone messaging the owner's assistant, or an agent that is to ask first, has the call itself held for the
+owner first, and then sees that request (`requested`, `status`) instead. The owner is then asked twice: to make the
+call, which names the method and not whose money it is, and to send it, which shows what Lago has. The first request then reads as unknown, because
+the call it allowed ended with the second still waiting; the second says what happened.
 
 **No payment reminders.** Lago's own reminder, the payment request, is a paid feature, and the open
 source edition refuses it (`feature_unavailable`). Chasing an invoice goes through the CRM or the
 support desk instead: a note and a follow-up on the customer, or a reply on their conversation.
 
-`tests/verify-writes.sh` proves both methods, run in Node, against a disposable Lago it starts and removes,
+`tests/verify-writes.sh` proves both methods, run in Node without the asking, against a disposable Lago it starts and removes,
 never the one holding the book: a void cannot be undone, and a subscription's invoices outlive it.
 `verify.sh` runs it with `VERIFY_WRITES=1`.
 
@@ -177,7 +235,8 @@ never the one holding the book: a void cannot be undone, and a subscription's in
 3. **`LAGO_API_KEY`** in the appliance's environment: an organization API key (Lago:
    Developers → API keys). The demo stack writes one to its state volume as `LAGO_ORG_API_KEY`.
 4. **The server URL** in `apis/lago.json` is where Lago's API is *as the appliance reaches it*
-   (`http://host.docker.internal:3200/api/v1` for the demo stack). A real install edits it.
+   (`http://host.docker.internal:3200/api/v1` for the demo stack). A real install edits it, there and in
+   `apis/lago-writes.json`: change both, or the realm writes to another Lago than it reads.
 
 ## What the vocabulary asks for and this realm cannot yet give
 

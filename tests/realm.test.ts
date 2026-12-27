@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import realm from "../realm";
 import * as handlers from "../wasm/handlers";
-import spec from "../apis/lago.json";
+import reads from "../apis/lago.json";
+import writes from "../apis/lago-writes.json";
 import realmYaml from "../realm.yml?raw";
+import apis from "../apis/apis.yml?raw";
 import types from "../types/lago.yml?raw";
 import producers from "../producers/lago.yml?raw";
 import views from "../views/lago.yml?raw";
@@ -18,18 +20,38 @@ import commandsSource from "../wasm/commands.ts?raw";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
-const operations: Record<string, Json> = Object.fromEntries(
+const operationsOf = (spec: Json): Record<string, Json> => Object.fromEntries(
   Object.values(spec.paths as Record<string, Record<string, Json>>)
     .flatMap((path) => Object.entries(path).map(([verb, operation]) => ({ ...operation, verb })))
     .map((operation) => [operation.operationId, operation]),
 );
+const operations = operationsOf(writes);
+const [[apiName, api]] = Object.entries(realm.apis);
+const effectOf = (id: string) => operations[id]["x-embabel-effect"];
+const declaringAnEffect = () => Object.keys(operations).filter(effectOf);
+const bodyOf = (id: string) => operations[id].requestBody.content["application/json"].schema;
 /** Every method in the source, and whether `@Reads()` stands before it. */
 const methods = [...(commandsSource + handlersSource).matchAll(/^( {2}@Reads\(\)\n)? {2}async (\w+)\(/gm)].map(([, reads, name]) => [name, Boolean(reads)]);
 
 describe("realm.ts", () => {
   // Beside a realm.ts the host reads none of this from realm.yml.
-  it("says what realm.yml says", () => {
-    expect(realm).toEqual(parse(realmYaml));
+  it("says what realm.yml says, and beside it only the API", () => {
+    const { apis: _, ...metadata } = realm;
+    expect(metadata).toEqual(parse(realmYaml));
+  });
+
+  it("declares the writes under a name that is not the realm's own, which its methods could not call", () => {
+    const [entry] = parse(apis);
+    expect(realm.apis).toEqual({
+      lagobilling: {
+        url: "apis/lago-writes.json", type: entry.type, auth: entry.auth, tokenEnv: entry["token-env"],
+        operationIds: ["lagoCustomerShow", "lagoPlanShow", "lagoSubscriptionShow", "lagoInvoiceShow"],
+        writeOperationIds: ["lagoSubscriptionCreate", "lagoInvoiceVoid"],
+      },
+    });
+    expect(apiName).not.toBe(realm.name);
+    expect([...api.operationIds, ...api.writeOperationIds].sort()).toEqual(Object.keys(operations).sort());
+    for (const id of api.operationIds) expect(operations[id].verb).toBe("get");
   });
 
   it("puts each class on a type types/lago.yml declares", () => {
@@ -51,13 +73,10 @@ describe("the methods", () => {
     on(handlers.LagoSubscription, ["annualValue", "renewals"]);
   });
 
-  it("call operations apis/lago.json defines, as do the producers", () => {
+  it("call the operations realm.ts declares, each of them, under its name", () => {
     const called = [...commandsSource.matchAll(/\)\.(lago\w+)\(/g)].map(([, id]) => id);
-    const read = parse(producers).map((producer: Json) => producer.operation);
-    expect(called.sort()).toEqual(["lagoInvoiceVoid", "lagoSubscriptionCreate"]);
-    expect(Object.keys(operations)).toEqual(expect.arrayContaining([...called, ...read]));
-    // A producer over an operation that writes would be refused under @Reads().
-    for (const id of read) expect(operations[id].verb).toBe("get");
+    expect(called.sort()).toEqual(Object.keys(operations).sort());
+    expect(commandsSource).toContain(`}).${apiName};`);
   });
 
   it("walk edges the types declare", () => {
@@ -68,21 +87,67 @@ describe("the methods", () => {
   });
 });
 
-describe("apis/lago.json", () => {
+describe("the two API documents", () => {
+  // An operation in both would leave the host unable to tell which one a producer means, and it refuses the @Reads() methods.
+  it("share no operation, and the producers call only those of apis/lago.json, which all read", () => {
+    const read = operationsOf(reads);
+    expect(Object.keys(read).filter((id) => id in operations)).toEqual([]);
+    expect(Object.keys(read)).toEqual(expect.arrayContaining(parse(producers).map((producer: Json) => producer.operation)));
+    // A producer over an operation that writes would be refused under @Reads().
+    for (const operation of Object.values(read)) expect([operation.verb, operation["x-embabel-effect"]]).toEqual(["get", undefined]);
+  });
+
+  it("name the same Lago, and the same key", () => {
+    expect(writes.servers).toEqual(reads.servers);
+    expect([writes.security, writes.components]).toEqual([reads.security, reads.components]);
+  });
+});
+
+describe("apis/lago-writes.json", () => {
+  // The owner's decision (#31).
+  it("asks the owner every time before each of the two writes", () => {
+    expect(declaringAnEffect().filter((id) => effectOf(id).approval === "always")).toEqual(["lagoSubscriptionCreate", "lagoInvoiceVoid"]);
+    expect(Object.keys(operations).filter((id) => operations[id].verb !== "get")).toEqual(declaringAnEffect());
+  });
+
+  // What the host refuses in a document its methods' operations come from; one refusal stops the reads too.
+  it("is in the form the host lets a method call", () => {
+    for (const id of api.writeOperationIds) expect(Object.keys(operations[id].requestBody)).toEqual(["content"]);
+    for (const { parameters = [] } of Object.values(operations)) for (const { name, schema } of parameters) {
+      expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_-]*$/);
+      expect(schema.type).toBe("string");
+    }
+  });
+
+  // Lago's own fields are ids, which tell the owner nothing. It permits no field of these names, and does nothing with them.
+  it("requires the words the owner is shown, and says that Lago ignores them", () => {
+    const { subscription, ...said } = bodyOf("lagoSubscriptionCreate").properties;
+    expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => field !== "invoice_text"), "subscription"]);
+    expect(subscription.required).toEqual(["external_customer_id", "plan_code", "external_id"]);
+    expect(bodyOf("lagoInvoiceVoid").required).toEqual(["invoice_number", "customer", "customer_id", "amount_owed"]);
+    expect(Object.keys(bodyOf("lagoInvoiceVoid").properties)).toEqual(bodyOf("lagoInvoiceVoid").required);
+    for (const field of [...Object.values(said), ...Object.values(bodyOf("lagoInvoiceVoid").properties)] as Json[]) expect(field.description).toMatch(/Shown to the owner in the request; Lago ignores it\.$/);
+  });
+
   it("says what each write changes, and that both move money", () => {
-    const writes = Object.values(operations).filter((o) => o.verb !== "get");
-    expect(Object.fromEntries(writes.map((o) => [o.operationId, o["x-embabel-effect"]]))).toEqual({
+    expect(Object.fromEntries(declaringAnEffect().map((id) => [id, effectOf(id)]))).toEqual({
       lagoSubscriptionCreate: {
-        writes: "a subscription, and the invoices it generates from then on",
+        approval: "always",
+        system: "Lago",
+        subject: { name: "customer", key: "customer" },
+        writes: "start billing a customer on a plan",
         reversible: "partly: it can be terminated, but invoices it has already generated stay",
-        idempotencyKey: ["subscription.external_id"],
-        sensitive: "it bills the customer from then on",
+        idempotencyKey: ["subscription.external_id", "subscription.plan_code"],
+        sensitive: "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead. Lago goes only by what is under subscription; the rest describes it",
       },
       lagoInvoiceVoid: {
-        writes: "an invoice's status, to voided",
+        approval: "always",
+        system: "Lago",
+        subject: { name: "invoice", key: "lago_id" },
+        writes: "void an invoice",
         reversible: "no: a void is final; the amount would have to be invoiced again",
         idempotencyKey: ["lago_id"],
-        sensitive: "it cancels money the customer owes",
+        sensitive: "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first. Lago goes only by the invoice's id; the rest describes it",
       },
     });
   });

@@ -6,9 +6,9 @@
 # and removes that Lago, volumes included.
 #
 # It runs the realm's methods (wasm/) in Node with a gateway that sends each verb exactly as
-# apis/lago.json declares it, so it proves method, verb and Lago together. It does not go through an
-# appliance: the appliance's Lago is the demo's, and these writes cannot be undone there. Nor does it
-# say that Worlds lets the methods write, which it doesn't yet (README).
+# apis/lago-writes.json declares it, so it proves method, verb and Lago together. It does not go through an
+# appliance: the appliance's Lago is the demo's, and these writes cannot be undone there. So nobody is asked
+# here, as Worlds asks the owner before each, and a write answers at once with `status: "sent"`.
 #
 #   sh tests/verify-writes.sh          (needs Docker and Node 23 or later; KEEP=1 leaves the disposable Lago up)
 set -e
@@ -25,7 +25,7 @@ for i in $(seq 1 60); do
 done
 KEY=$(docker run --rm -v "${PROJECT}_lago-state:/state" alpine sh -c '. /state/lago.env; echo $LAGO_ORG_API_KEY')
 
-LAGO="http://127.0.0.1:$PORT/api/v1" KEY="$KEY" SPEC="$DIR/apis/lago.json" HANDLERS="$DIR/wasm/handlers.ts" node --no-warnings --import "$DIR/tests/methods/realm-types.mjs" --input-type=module - <<'JSEOF'
+LAGO="http://127.0.0.1:$PORT/api/v1" KEY="$KEY" SPEC="$DIR/apis/lago-writes.json" HANDLERS="$DIR/wasm/handlers.ts" node --no-warnings --import "$DIR/tests/methods/realm-types.mjs" --input-type=module - <<'JSEOF'
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 const spec = JSON.parse(fs.readFileSync(process.env.SPEC, "utf8"));
@@ -43,17 +43,18 @@ async function http(method, path, body) {
 }
 
 // A gateway built from the spec, not by hand: each operationId sends its own method and path, with
-// path parameters taken from the arguments and the rest as the body, as the appliance does.
+// path and query parameters taken from the arguments and the body from `body`, as the appliance does.
 const ops = {};
 for (const [path, methods] of Object.entries(spec.paths))
-  for (const [method, op] of Object.entries(methods)) ops[op.operationId] = { method: method.toUpperCase(), path, params: (op.parameters || []).filter(p => p.in === "path").map(p => p.name) };
-const lago = {};
-for (const [id, op] of Object.entries(ops)) lago[id] = (args = {}) => {
-  let path = op.path; const body = { ...args };
-  for (const p of op.params) { path = path.replace(`{${p}}`, encodeURIComponent(args[p])); delete body[p]; }
-  return http(op.method, path, op.method === "GET" ? undefined : (Object.keys(body).length ? body : undefined));
+  for (const [method, op] of Object.entries(methods)) ops[op.operationId] = { method: method.toUpperCase(), path, params: op.parameters || [] };
+const lagobilling = {};
+for (const [id, op] of Object.entries(ops)) lagobilling[id] = (args = {}) => {
+  let path = op.path; const query = new URLSearchParams();
+  for (const p of op.params) p.in === "path" ? (path = path.replace(`{${p.name}}`, encodeURIComponent(args[p.name]))) : query.set(p.name, args[p.name]);
+  return http(op.method, query.size ? `${path}?${query}` : path, args.body);
 };
-const gateway = { lago };
+// The realm's own read, which finds a subscription that has yet to start: none here.
+const gateway = { lagobilling, realm: { query: async () => ({ rows: [], warnings: [] }) } };
 const bind = (Klass, fields) => Object.assign(Object.assign(new Klass(), fields), { gateway });
 const { LagoCustomer, LagoInvoice } = await import(pathToFileURL(process.env.HANDLERS).href);
 
@@ -68,25 +69,32 @@ const { LagoCustomer, LagoInvoice } = await import(pathToFileURL(process.env.HAN
   console.log("-- LagoCustomer.subscribe");
   const customer = bind(LagoCustomer, { id: cust.lago_id, externalId: tag, name: tag });
   const s1 = await customer.subscribe({ planCode: tag, subscriptionId: `${tag}-deal` });
-  check("subscription is active on the plan", s1.status === "active" && s1.plan_code === tag, JSON.stringify(s1));
+  check("subscription is active on the plan", s1.status === "sent" && s1.subscription.status === "active" && s1.subscription.plan_code === tag, JSON.stringify(s1));
   const s2 = await customer.subscribe({ planCode: tag, subscriptionId: `${tag}-deal` });
-  check("the same subscription id returns the same subscription", s2.lago_id === s1.lago_id, `${s1.lago_id} vs ${s2.lago_id}`);
+  check("the same subscription id returns the same subscription", s2.status === "already" && s2.subscription.lago_id === s1.subscription.lago_id, JSON.stringify(s2));
+  // What two approvals of one id come to: Lago itself is sent the same id again, with another start and name.
+  const again = (await lagobilling.lagoSubscriptionCreate({ body: { subscription: { external_customer_id: tag, plan_code: tag, external_id: `${tag}-deal`, name: "other", subscription_at: "2020-01-01" } } })).subscription;
+  check("Lago itself makes no second one, and leaves its start", again.lago_id === s1.subscription.lago_id && again.started_at === s1.subscription.started_at, JSON.stringify(again));
   const subs = (await http("GET", `/subscriptions?external_customer_id=${tag}`)).subscriptions;
   check("so there is exactly one", subs.length === 1, `${subs.length}`);
 
   console.log("-- LagoInvoice.writeOff");
   const inv = (await http("POST", "/invoices", { invoice: { external_customer_id: tag, currency: "USD", fees: [{ add_on_code: tag, units: 1 }] } })).invoice;
-  const invoice = bind(LagoInvoice, { id: inv.lago_id, number: inv.number, paymentStatus: inv.payment_status });
-  check("writeOff voids it", (await invoice.writeOff()) === "voided");
+  const invoice = bind(LagoInvoice, { id: inv.lago_id });
+  check("writeOff voids it", (await invoice.writeOff()).status === "sent");
   const after = (await http("GET", `/invoices/${inv.lago_id}`)).invoice;
   check("Lago holds it voided", after.status === "voided", after.status);
+  check("a second write-off says it is voided already", (await invoice.writeOff()).status === "already");
   let refused = null;
-  try { await invoice.writeOff(); } catch (e) { refused = e.code; }
-  check("a second write-off is refused, not repeated", refused === "not_voidable", String(refused));
-  const paid = bind(LagoInvoice, { id: inv.lago_id, number: inv.number, paymentStatus: "succeeded" });
-  let local = null;
-  try { await paid.writeOff(); } catch (e) { local = e.message; }
-  check("a paid invoice is refused before Lago is asked", /is paid/.test(String(local)), String(local));
+  try { await lagobilling.lagoInvoiceVoid({ lago_id: inv.lago_id, body: {} }); } catch (e) { refused = e.code; }
+  check("Lago itself refuses to void it again", refused === "not_voidable", String(refused));
+  const other = (await http("POST", "/invoices", { invoice: { external_customer_id: tag, currency: "USD", fees: [{ add_on_code: tag, units: 1 }] } })).invoice;
+  await http("PUT", `/invoices/${other.lago_id}`, { invoice: { payment_status: "succeeded" } });
+  const local = await bind(LagoInvoice, { id: other.lago_id }).writeOff();
+  check("a paid invoice is refused before it is voided", local.status === "refused" && /is paid/.test(local.note), JSON.stringify(local));
+  // The request the owner reads says Lago would void it all the same.
+  const voided = (await lagobilling.lagoInvoiceVoid({ lago_id: other.lago_id, body: {} })).invoice;
+  check("Lago itself voids a paid invoice", voided.status === "voided", voided.status);
 
   process.exit(bad ? 1 : 0);
 })().catch((e) => { console.log("  FAIL " + e.stack); process.exit(1); });

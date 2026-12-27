@@ -1,6 +1,6 @@
 ---
 name: lago-billing
-description: Answer billing questions about one customer — are they in good standing or in arrears, what do they owe, what would we lose if they left, when do they renew, what happened to an invoice — by finding the Lago customer, then calling methods on it. Use for "is X in arrears", "what does X owe", "X's ARR", "when does X renew", "what did collection try on invoice N".
+description: Answer billing questions about one customer — are they in good standing or in arrears, what do they owe, what would we lose if they left, when do they renew, what happened to an invoice — by finding the Lago customer, then calling methods on it. Use for "is X in arrears", "what does X owe", "X's ARR", "when does X renew", "what did collection try on invoice N". Also to subscribe a customer to a plan or write off an invoice.
 ---
 
 # Lago billing — find the customer, then ask the customer
@@ -36,6 +36,22 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 
 Find and call in **one** script. Methods answer plain values; read the figures from them, do not recompute. A method that fails could not read enough to answer: say so, never that nothing is owed or due.
 
+## 3. Start a subscription, or write off an invoice
+
+| To | Call | Asks the owner? |
+|---|---|---|
+| bill the customer on a plan | `await c.subscribe({ planCode, subscriptionId })`, with `name` (printed on invoices) and `startsAt` (`YYYY-MM-DD`) if wanted | every time |
+| void an unpaid invoice, which can't be undone | `await i.writeOff()` | every time |
+
+`subscriptionId` is the business's own id for it, such as the deal's. Never make up another one to retry: two ids are two
+subscriptions, and both are billed. Without `startsAt` it starts when the owner approves.
+
+Read `status` in the answer. `pending` means the owner has been asked and **nothing has gone out**: say it is waiting for
+their approval, never that it was done. The same call again is safe. It says `approved` (sent once, when they approved
+it, which may be long ago), `rejected` (not sent; `note` says why), `unknown` (look in Lago) or `already` (Lago has
+it so; nobody was asked). `refused` means nobody was asked, and `note` says why, such as an invoice that is paid. An answer with `requested` instead of `sent` means the call itself is held for the owner, and nothing was sent.
+When a call fails, nobody was asked: Lago has no such record or plan, didn't answer, or `startsAt` isn't a day.
+
 ## Rules
 
 - Money stays **per currency**; never add across currencies.
@@ -45,4 +61,3 @@ Find and call in **one** script. Methods answer plain values; read the figures f
 - A renewal is the next period's START (`renewsOn`), never a period end: Lago's `periodEndsOn` is the last second before it, at Lago's clock.
 - `HAS_INVOICE` and `HAS_SUBSCRIPTION` reach every status. In a query of your own say `invoiceStatus = 'finalized'` for bills and `status = 'active'` for what bills now; the methods do.
 - "Issued in" a period is Lago's day, `issuedOn`. `businessIssuedOn` is what an imported invoice's own book recorded, for information.
-- `c.subscribe(...)` and `i.writeOff()` don't work yet: they are refused before anything is sent. The operations are `lagoSubscriptionCreate` and `lagoInvoiceVoid`. Both move money, so ask a person first.
