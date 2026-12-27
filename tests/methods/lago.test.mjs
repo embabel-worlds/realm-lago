@@ -391,17 +391,22 @@ test("neighbors asks the graph about this record, and passes the options on", as
   assert.deepEqual(asked, [{ id: "l-1" }, { id: "i-1", hops: 2 }]);
 });
 
-test("the compiled tier's commands are carried over with the same Lago calls", async () => {
-  const g = stubGateway([], { __apis: { lago: {
-    lagoSubscriptionCreate: { subscription: { lago_id: "l1", external_id: "s9", status: "active", plan_code: "pro" } },
-    lagoInvoiceVoid: { invoice: { lago_id: "i1", status: "voided" } },
+test("the commands run as the host builds them, and call the API realm.ts declares for them", async () => {
+  const customer = { external_id: "C-1", name: "Acme" };
+  const waiting = { held: true, status: "pending", request: "req_1", note: "it waits" };
+  const g = stubGateway([["s.status = 'pending'", { rows: [] }]], { __apis: { lagobilling: {
+    lagoSubscriptionShow: { subscriptions: [], meta: { total_count: 0 } },
+    lagoCustomerShow: { customers: [customer] },
+    lagoPlanShow: { plan: { code: "pro", name: "Pro", amount_cents: 9900, amount_currency: "USD", interval: "monthly", pay_in_advance: true } },
+    lagoInvoiceShow: { invoice: { number: "N-1", status: "finalized", payment_status: "pending", total_amount_cents: 500, total_due_amount_cents: 500, currency: "USD", customer } },
+    lagoSubscriptionCreate: waiting, lagoInvoiceVoid: waiting,
   } } });
-  const sub = await instance(LagoCustomer, { externalId: "C-1" }, g).subscribe({ planCode: "pro", subscriptionId: "s9" });
-  assert.equal(sub.external_id, "s9");
-  assert.deepEqual(g.sent[0].args, { subscription: { external_customer_id: "C-1", plan_code: "pro", external_id: "s9" } });
-  assert.equal(await instance(LagoInvoice, { id: "i1", paymentStatus: "pending" }, g).writeOff(), "voided");
-  await assert.rejects(() => instance(LagoInvoice, { id: "i2", number: "N", paymentStatus: "succeeded" }, g).writeOff(), /is paid/);
-  assert.equal(g.sent.length, 2);
+  assert.equal((await instance(LagoCustomer, { externalId: "C-1" }, g).subscribe({ planCode: "pro", subscriptionId: "s9" })).status, "pending");
+  assert.equal((await instance(LagoInvoice, { id: "i1" }, g).writeOff()).status, "pending");
+  assert.deepEqual(g.sent.filter((s) => s.api).map((s) => s.api.replace("lagobilling.", "")),
+    ["lagoSubscriptionShow", "lagoCustomerShow", "lagoPlanShow", "lagoSubscriptionShow", "lagoSubscriptionCreate", "lagoInvoiceShow", "lagoInvoiceVoid"]);
+  const { cypher } = g.sent.find((s) => s.cypher);
+  assert.deepEqual([shape(cypher).anonymous, shape(cypher).unlabelled, shape(cypher).limit], [[], [], "512"]);
 });
 
 /*

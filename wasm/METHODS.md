@@ -70,5 +70,29 @@ currency, due day, payment status or subscription status an answer needs that wa
 and `neighbors()`, which both have. Each command calls one of the realm's write operations.
 `neighbors()` only reads, and says so.
 
-The two that write don't work yet: Worlds refuses them before anything is sent. Use the operations
-`lagoSubscriptionCreate` and `lagoInvoiceVoid` instead; the README says why.
+- Nothing else can call the two operations: `realm.ts` gives their API a `credential` and no `tokenEnv`, and Worlds then
+  offers it to this realm's own code alone. So what the request says is what the method read.
+- Both ask the owner every time, because both operations say `approval: always`. They return at once with
+  `sent: false` and `status: "pending"`; nothing is sent until the owner approves. The same call made again says what
+  became of it and never sends twice; if nobody answered in three days, it asks again.
+- Both first read from Lago what the owner has to know, uncached, and send it along in words, which Lago ignores.
+  What the object says of itself is not used: it may be old, or whatever the caller put there.
+- `subscribe` starts a subscription and never changes one. Lago takes an id in use on another plan as a change of
+  plan, so that is refused here. An active subscription is looked up in Lago; one that has yet to start comes from the
+  realm's own read, which may be five minutes old, and the request warns of the plan change for that case. Lago makes a customer it
+  doesn't have, so the call fails when Lago has none with that id.
+- Another `subscriptionId` on a plan the customer has already is asked for, with that said in the request (`already_on_this_plan`), because it
+  is the likeliest way to bill twice and is sometimes meant. When Lago's list isn't whole, the request says it could not be checked.
+- A request shows 60 characters of a value. A longer id is shown by both its ends; the call sends it whole.
+- A void gives back more than the debt: Lago returns the prepaid credits the invoice used to the customer's wallet and lets its
+  coupons be used again. The request says how much (`customer_can_use_again`).
+  Credit notes it used are not given back (`customer_loses`), and the usage on a progressive billing invoice is billed again with its period (`billed_again`).
+- What a request says is what the owner would decide differently on and can't see otherwise, one short field for each matter. What is true
+  of every call is in the operation's `sensitive` sentence, which the request ends with, or in the README.
+- `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
+  the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.
+- Amounts are Lago's integers in the currency's own decimals (none for JPY, three for KWD).
+- A refusal is returned as `status: "refused"` with its reason, not thrown: Worlds doesn't pass a thrown message on to
+  the caller. What can't be read, or a wrong argument, still throws.
+
+The README lists every `status` and what it means.

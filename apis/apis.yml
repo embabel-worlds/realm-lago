@@ -1,13 +1,18 @@
 # Lago's API — vendored and curated, not generated: the operations this realm's
-# producers and methods use, each described by what it was SEEN to do when called. A query
+# producers use, each described by what it was SEEN to do when called. A query
 # parameter the spec does not declare is never sent, so a filter rule needs its parameter here.
+#
+# The two operations that write are not here but in lago-writes.json, which realm.ts declares as the API
+# `lagobilling`: a method in wasm/ may only call an API that realm.ts declares, and not one with the realm's own
+# name. An operation is in one of the two and never in both, because the host could then not tell which one a
+# producer means, and would refuse the @Reads() methods. Everything here is a GET, so it all counts as reading.
 #
 # Auth: an organization API key as a bearer token, held in LAGO_API_KEY (Lago: Developers ->
 # API keys; the demo stack generates one into its state volume). The realm reads what that
 # key may read, which is the whole organization.
 #
 # The server URL in the spec is the one install-specific fact this realm carries: where Lago's
-# API is AS THE APPLIANCE REACHES IT. A real install edits it.
+# API is AS THE APPLIANCE REACHES IT. A real install edits it, and the same URL in lago-writes.json.
 #
 # Every operationId is prefixed. OperationIds resolve globally across installed realms, and a
 # second billing realm with an `invoicesList` of its own would silently take these calls.
