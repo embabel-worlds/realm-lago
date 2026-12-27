@@ -35,8 +35,8 @@ const methods = [...(commandsSource + handlersSource).matchAll(/^( {2}@Reads\(\)
 
 describe("realm.ts", () => {
   // Beside a realm.ts the host reads none of this from realm.yml.
-  it("says what realm.yml says, and beside it only the API", () => {
-    const { apis: _, ...metadata } = realm;
+  it("says what realm.yml says, and beside it only the API and its credential", () => {
+    const { apis: _, credentials: __, ...metadata } = realm;
     expect(metadata).toEqual(parse(realmYaml));
   });
 
@@ -44,14 +44,22 @@ describe("realm.ts", () => {
     const [entry] = parse(apis);
     expect(realm.apis).toEqual({
       lagobilling: {
-        url: "apis/lago-writes.json", type: entry.type, auth: entry.auth, tokenEnv: entry["token-env"],
+        url: "apis/lago-writes.json", type: entry.type, auth: entry.auth, credential: entry["token-env"],
         operationIds: ["lagoCustomerShow", "lagoPlanShow", "lagoSubscriptionShow", "lagoInvoiceShow"],
         writeOperationIds: ["lagoSubscriptionCreate", "lagoInvoiceVoid"],
       },
     });
+    expect(Object.keys(realm.credentials)).toEqual([api.credential]);
     expect(apiName).not.toBe(realm.name);
     expect([...api.operationIds, ...api.writeOperationIds].sort()).toEqual(Object.keys(operations).sort());
     for (const id of api.operationIds) expect(operations[id].verb).toBe("get");
+  });
+
+  // With a tokenEnv Worlds offers the operations for direct calls too, and then no method fills in the words the owner reads.
+  it("keeps the writes to the methods, by naming a credential and no tokenEnv", () => {
+    expect(api).toHaveProperty("credential");
+    expect(api).not.toHaveProperty("tokenEnv");
+    expect(parse(apis).map((entry: Json) => entry.url)).toEqual(["lago.json"]);
   });
 
   it("puts each class on a type types/lago.yml declares", () => {
@@ -138,7 +146,7 @@ describe("apis/lago-writes.json", () => {
         writes: "start billing a customer on a plan",
         reversible: "partly: it can be terminated, but invoices it has already generated stay",
         idempotencyKey: ["subscription.external_id", "subscription.plan_code"],
-        sensitive: "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead. Lago goes only by what is under subscription; the rest describes it",
+        sensitive: "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead",
       },
       lagoInvoiceVoid: {
         approval: "always",
@@ -147,7 +155,7 @@ describe("apis/lago-writes.json", () => {
         writes: "void an invoice",
         reversible: "no: a void is final; the amount would have to be invoiced again",
         idempotencyKey: ["lago_id"],
-        sensitive: "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first. Lago goes only by the invoice's id; the rest describes it",
+        sensitive: "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first",
       },
     });
   });

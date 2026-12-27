@@ -45,22 +45,27 @@ definition of "the same account", and a realm that kept a copy of it would drift
   - `lagoInvoiceVoid` voids a finalized invoice, for good. Lago does this to a paid one too.
 
   Each declares `x-embabel-effect`: what it changes, whether it can be undone, and what identifies a repeat.
-  Both say `approval: always`: the owner is asked before every one, whoever calls it and whatever they may do
-  otherwise, and whether it is called directly or by a method. Called directly, they are
-  `lagobilling_lagoSubscriptionCreate` and `lagobilling_lagoInvoiceVoid`.
+  Both say `approval: always`: the owner is asked before every one, whoever calls the method and whatever they
+  may do otherwise.
 
-  Lago's own fields are ids, which don't tell the owner whose money it is. So both operations also take the
-  customer's name, the price or the amount owed and so on, in words, which the request shows and Lago ignores. The
-  methods fill them in from Lago. On a direct call they are what the caller wrote, or are missing if the caller left them
-  out, and nothing checks them: the ids decide, and the request says so. So use the methods.
+  **Only the methods can call these operations.** Lago's own fields are ids, which don't tell the owner whose money it
+  is. So the methods read the customer's name, the price or the amount owed from Lago and send them along, in words
+  that the request shows and Lago ignores. Those words are right only when a method read them. Worlds keeps an API
+  that names a `credential` and no `token-env` to the realm's own code, so `lagobilling` names one (`realm.ts`).
+  Worlds may warn that `credentials.yml` in `realm.ts` isn't loaded. The methods do use the credential.
 
-  **Updating from before 0.5.0:** their names began with `lago_`. A routine that calls an old name fails. An
-  agent's authority that names one no longer covers the operation, and its default applies instead: an agent that was
-  never to call `lago_lagoInvoiceVoid` may now ask the owner for it if its default is `act` or `request`. Nothing is sent without
-  the owner's yes, where before the owner's own call went out at once. To keep an agent from asking at all, name
-  all four: the two above, `lagocustomer_LagoCustomer_subscribe` and `lagoinvoice_LagoInvoice_writeOff`. The four
-  reads are new names as well: a rule on `lago_lagoInvoiceGet` doesn't cover `lagobilling_lagoInvoiceShow`. An agent
-  whose `reach` lists `lago` needs `lagobilling` too, and `lagocustomer` and `lagoinvoice` for the methods.
+  **Updating from before 0.5.0:**
+  - Set `LAGO_API_KEY` again under Settings → Keys, or install the realm again. An update connects no
+    key to the new credential; until then `subscribe` and `writeOff` fail and nothing is sent. Reading goes on as
+    before.
+  - `lago_lagoSubscriptionCreate` and `lago_lagoInvoiceVoid` are gone, and a routine that calls one fails: use
+    `subscribe` and `writeOff`.
+  - An agent's authority that names one of them says nothing about the methods, which are verbs of their own:
+    `lagocustomer_LagoCustomer_subscribe` and `lagoinvoice_LagoInvoice_writeOff`. An agent that was never to call
+    `lago_lagoInvoiceVoid` may ask the owner for a write-off if its default is `act` or `request`. Name the
+    methods to stop it asking. Nothing is sent without the owner's yes, where before the owner's own call went out
+    at once.
+  - An agent whose `reach` lists `lago` needs `lagocustomer` and `lagoinvoice` for the methods.
 - `types/` — `LagoBooks` (the door, one scope, default `all`), `LagoCustomerSearch` (a search
   by a term, so a customer named in a question costs one call), `LagoInvoiceSearch` (invoices by
   a term, so a named customer's invoices are one call), `LagoCustomer`
@@ -204,8 +209,7 @@ price or the amount owed has changed since, that is another request.
 **Between the asking and the yes** Lago's records can change, and an approved call is sent as it was asked for:
 - An invoice **paid** meanwhile is voided all the same, because Lago's API voids a paid invoice. The request says so.
   Look at the invoice before approving one that has waited.
-- An invoice **voided** meanwhile stays as it is. Lago refuses the second void, and the request reads as unknown,
-  or as failed when the operation was called directly.
+- An invoice **voided** meanwhile stays as it is. Lago refuses the second void, and the request reads as unknown.
 - A subscription given no `startsAt` starts when the owner approves. One with a day in the past is billed from that day.
 
 **A repeat of `subscribe`** is decided by `subscriptionId`. Two approved requests with one id and one plan make one
@@ -234,6 +238,8 @@ never the one holding the book: a void cannot be undone, and a subscription's in
    one; on an older host the realm loads and the account join returns nothing.
 3. **`LAGO_API_KEY`** in the appliance's environment: an organization API key (Lago:
    Developers → API keys). The demo stack writes one to its state volume as `LAGO_ORG_API_KEY`.
+   `subscribe` and `writeOff` take it only from Settings → Keys, so set it there to use them. A key that is there when the
+   realm is installed is connected by itself.
 4. **The server URL** in `apis/lago.json` is where Lago's API is *as the appliance reaches it*
    (`http://host.docker.internal:3200/api/v1` for the demo stack). A real install edits it, there and in
    `apis/lago-writes.json`: change both, or the realm writes to another Lago than it reads.

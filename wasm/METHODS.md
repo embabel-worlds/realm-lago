@@ -70,6 +70,8 @@ currency, due day, payment status or subscription status an answer needs that wa
 and `neighbors()`, which both have. Each command calls one of the realm's write operations.
 `neighbors()` only reads, and says so.
 
+- Nothing else can call the two operations: `realm.ts` gives their API a `credential` and no `tokenEnv`, and Worlds then
+  offers it to this realm's own code alone. So what the request says is what the method read.
 - Both ask the owner every time, because both operations say `approval: always`. They return at once with
   `sent: false` and `status: "pending"`; nothing is sent until the owner approves. The same call made again says what
   became of it and never sends twice; if nobody answered in three days, it asks again.

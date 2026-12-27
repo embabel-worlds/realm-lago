@@ -50,7 +50,7 @@ Read `status` in the answer. `pending` means the owner has been asked and **noth
 their approval, never that it was done. The same call again is safe. It says `approved` (sent once, when they approved
 it, which may be long ago), `rejected` (not sent; `note` says why), `unknown` (look in Lago) or `already` (Lago has
 it so; nobody was asked). `refused` means nobody was asked, and `note` says why, such as an invoice that is paid. An answer with `requested` instead of `sent` means the call itself is held for the owner, and nothing was sent.
-When a call fails, nobody was asked: Lago has no such record or plan, didn't answer, or `startsAt` isn't a day.
+When a call fails, nobody was asked: Lago has no such record or plan, didn't answer, or `startsAt` isn't a day; or `LAGO_API_KEY` isn't set under Settings → Keys.
 
 ## Rules
 

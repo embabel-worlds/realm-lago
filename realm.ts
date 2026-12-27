@@ -20,19 +20,25 @@ export default defineRealm({
   category: "finance",
   tags: ["integrations", "billing"],
   host: "wasm",
+  // Named as the variable apis/apis.yml reads, so one key set in Settings serves both.
+  credentials: {
+    LAGO_API_KEY: { kind: "bearer", provider: "Lago", description: "A Lago organization API key, for subscribing customers and writing off invoices." },
+  },
   /*
    * The operations the methods write with. A method may only call an API declared here, and not one with the
-   * realm's own name; what the producers read stays in apis/apis.yml, which says why. Declared once, the two writes
-   * serve whoever calls them directly as well, and what each says of itself (`x-embabel-effect`: what it changes,
-   * that it asks the owner every time) holds for both. The reads beside them are what a method looks up, uncached,
-   * before it asks.
+   * realm's own name; what the producers read stays in apis/apis.yml, which says why. The reads beside the two
+   * writes are what a method looks up, uncached, before it asks.
+   *
+   * It names a `credential` and no `tokenEnv`, and that keeps these operations to the methods: Worlds leaves such
+   * an API out of what can be called directly. The request the owner reads says in words whose money it is, and
+   * those words are true only because a method read them from Lago.
    */
   apis: {
     lagobilling: {
       url: "apis/lago-writes.json",
       type: "openapi",
       auth: "bearer",
-      tokenEnv: "LAGO_API_KEY",
+      credential: "LAGO_API_KEY",
       operationIds: ["lagoCustomerShow", "lagoPlanShow", "lagoSubscriptionShow", "lagoInvoiceShow"],
       writeOperationIds: ["lagoSubscriptionCreate", "lagoInvoiceVoid"],
     },

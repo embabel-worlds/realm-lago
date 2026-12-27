@@ -3,7 +3,7 @@
  "info": {
   "title": "Lago API: the writes (curated)",
   "version": "1.0",
-  "description": "The two writes of realm-lago's methods, and the reads each makes just before it, so the owner is asked about what Lago holds now. Read in getlago/api v1.53.0's source. The server URL is the one in lago.json too, and both are edited for an install."
+  "description": "The two writes of realm-lago's methods, and the reads each makes just before it, so the owner is asked about what Lago holds now. Only the methods can call them: realm.ts says why. Read in getlago/api v1.53.0's source. The server URL is the one in lago.json too, and both are edited for an install."
  },
  "servers": [
   {
@@ -96,7 +96,7 @@
    "post": {
     "operationId": "lagoSubscriptionCreate",
     "summary": "Subscribe a customer to a plan",
-    "description": "Starts billing a customer on a plan. A plan billed in advance is invoiced as soon as the subscription starts. `subscription` is what Lago acts on. The fields beside it say the same in words for the owner, who is asked before anything is sent: fill them in from Lago, because nothing checks them. Sending an `external_id` again while that subscription is active or yet to start creates nothing: on the same plan Lago returns it unchanged, its start and its name included; on another plan Lago changes its plan. Once it has ended, the same id starts a new one. A customer Lago doesn't have is created.",
+    "description": "Starts billing a customer on a plan. A plan billed in advance is invoiced as soon as the subscription starts. `subscription` is what Lago acts on. The fields beside it say the same in words for the owner, who is asked before anything is sent: the method reads them from Lago. Sending an `external_id` again while that subscription is active or yet to start creates nothing: on the same plan Lago returns it unchanged, its start and its name included; on another plan Lago changes its plan. Once it has ended, the same id starts a new one. A customer Lago doesn't have is created.",
     "x-embabel-effect": {
      "approval": "always",
      "system": "Lago",
@@ -110,7 +110,7 @@
       "subscription.external_id",
       "subscription.plan_code"
      ],
-     "sensitive": "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead. Lago goes only by what is under subscription; the rest describes it"
+     "sensitive": "it bills the customer from its start on, and if that subscription id is already in use on another plan, Lago changes its plan instead"
     },
     "requestBody": {
      "content": {
@@ -235,7 +235,7 @@
    "post": {
     "operationId": "lagoInvoiceVoid",
     "summary": "Void an invoice: write off what is owed on it",
-    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: fill it in from Lago, because nothing checks it.",
+    "description": "Marks a finalized invoice void: nothing more is expected on it. Final: a voided invoice cannot be un-voided, and voiding it again is refused (`not_voidable`), as is a draft. Lago does NOT refuse a paid one: it voids it like any other. Only `lago_id` says which invoice; the body says the same in words for the owner, who is asked before anything is sent: the method reads it from Lago.",
     "x-embabel-effect": {
      "approval": "always",
      "system": "Lago",
@@ -248,7 +248,7 @@
      "idempotencyKey": [
       "lago_id"
      ],
-     "sensitive": "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first. Lago goes only by the invoice's id; the rest describes it"
+     "sensitive": "it cancels money the customer owes and can't be undone. Lago voids it even if it was paid after this was asked, so check that first"
     },
     "parameters": [
      {
