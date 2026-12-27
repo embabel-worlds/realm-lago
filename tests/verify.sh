@@ -8,7 +8,9 @@
 # Four layers, each against the one before: Lago itself; what a narrow question COSTS (it must
 # be sent to Lago narrowed, so one customer is a call or two, not the book); a traversal through
 # the business vocabulary's labels; the saved views. A figure that reconciles at the view and not
-# at the traversal means the view is compensating for something, and that is a finding.
+# at the traversal means the view is compensating for something, and that is a finding. Beside them,
+# Lm checks through the code door which methods are declared read-only, and what reading a tracked
+# customer again by its identity costs.
 #
 # The cost layer reads the appliance's own count of source calls (`apiCalls` on a query,
 # `metrics.externalCalls` on a view). Set LAGO_CONTAINER to the Lago API container's name
@@ -90,6 +92,9 @@ probe_invoices = mine[probe["external_id"]]
 probe_owed = collections.Counter()
 for i in probe_invoices:
     if i["payment_status"] != "succeeded": probe_owed[i["currency"]] += i["total_due_amount_cents"]
+# Two more customers, each read only by its identity, once: nothing else in the battery reads them
+# before, so each read is cold and its call count is the request's.
+others = sorted(c["external_id"] for c in customers if c["external_id"] != probe["external_id"])[:2]
 # The window: the earliest issue day holding between 1 and 200 invoices, so it fits one page.
 per_day = collections.Counter(i["issuing_date"] for i in invoices)
 day = sorted(d for d, k in per_day.items() if 1 <= k <= 200)[0]
@@ -105,7 +110,7 @@ json.dump({
     "dueCents": sum(i["total_due_amount_cents"] for i in unpaid),
     "unpaidGBP": sum(i["currency"] == "GBP" for i in unpaid),
     "top": top[0], "topCents": top[1], "plans": len(plans), "topPlan": f"{top_plan}:{top_plan_n}",
-    "probeId": probe["external_id"], "probeName": probe["name"], "probeInvoices": len(probe_invoices),
+    "probeId": probe["external_id"], "probeName": probe["name"], "otherIds": " ".join(others), "probeInvoices": len(probe_invoices),
     "probeOwed": ",".join(f"{c}:{v}" for c, v in sorted(probe_owed.items())),
     "day": day, "dayInvoices": per_day[day], "planCode": plan_code, "planSubs": plan_n,
     "annual": ",".join(f"{c}:{v}" for c, v in sorted(annual.items())),
@@ -120,6 +125,16 @@ echo "  probe customer $PROBE_ID ($PROBE_NAME): $PROBE_INVOICES invoices, owes $
 
 echo "== Lc: a narrow question is sent to Lago narrowed (run before anything sweeps the books) =="
 T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# A customer found by its IDENTITY alone, which is how a tracked entity is read again (refresh, a
+# save's version check, the read after a write): externalId is the identity, and a pin on it takes
+# LagoCustomerId's door, Lago's single-customer endpoint. One call, never the book.
+set -- $(t otherIds)
+R=$(kg "UNWIND ['$1'] AS k MATCH (n:LagoCustomer {externalId: k}) WITH k, collect(n) AS found RETURN size(found) AS n")
+check "one customer by its identity, as a re-read asks it" "1" "$(n "$R")"
+at_most "one customer by its identity, as a re-read asks it" 1 "$(calls "$R")"
+R=$(kg "MATCH (c:LagoCustomer {externalId: '$2'}) RETURN c.externalId AS n")
+check "one customer by its identity, pinned" "$2" "$(n "$R")"
+at_most "one customer by its identity, pinned" 1 "$(calls "$R")"
 R=$(kg "MATCH (b:LagoBooks)-[:HAS_CUSTOMER]->(c:BillingCustomer) WHERE c.externalId = '$PROBE_ID' RETURN c.name AS n")
 check "one customer by external id" "$PROBE_NAME" "$(n "$R")"
 at_most "one customer by external id" 1 "$(calls "$R")"
@@ -177,6 +192,67 @@ for name, match in want.items():
 ' "$PROBE_ID" "$PROBE_NAME" "$DAY" "$PLAN_CODE"
 else
   echo "  SKIP Lago's request log: set LAGO_CONTAINER to the Lago API container to read the raw requests"
+fi
+
+echo "== Lm: the types' methods, as a code-mode script sees them =="
+# Through the appliance's MCP code door (code_mode), as an agent calls them: the methods that only
+# read are declared so (`@Reads()`, read by the host into the world's method table), and a tracked
+# customer read again by its identity — what refresh() sends, live, past every cache — is one call.
+# Set SKIP_CODE_MODE=1 where the code door is not reachable.
+if [ -z "${SKIP_CODE_MODE:-}" ]; then
+  M=$(PROBE_ID="$PROBE_ID" APPLIANCE="$APPLIANCE" python3 - <<'PY'
+import base64, json, os, urllib.request
+url = os.environ["APPLIANCE"] + os.environ.get("MCP_PATH", "/mcp/chat")
+auth = ("Bearer " + os.environ["TOKEN"]) if os.environ.get("TOKEN") else "Basic " + base64.b64encode(os.environ["AUTH"].encode()).decode()
+H = {"Authorization": auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+def post(body, sid=None):
+    r = urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), dict(H, **({"Mcp-Session-Id": sid} if sid else {}))), timeout=300)
+    return r.headers.get("Mcp-Session-Id"), r.read().decode()
+script = """
+const methods = JSON.parse(await files.read('/world/state/program/methods.json'));
+/* The world's type schemas: one file per type where the host writes them so (types/<Label>.json), else the
+   single entities.json. Either answers the same question: what LagoCustomer's identity is. */
+const identityOf = async (t) => {
+  try { return JSON.parse(await files.read('/world/state/program/types/' + t + '.json')).entity.identity; }
+  catch (e) { const all = JSON.parse(await files.read('/world/state/program/entities.json')); return all[t] && all[t].identity; }
+};
+const reads = (t) => Object.fromEntries((methods[t] || []).map((m) => [m.name, !!m.reads]));
+const reread = await gateway.kg.query({ live: true, params: JSON.stringify({ keys: [ID] }),
+  cypher: 'UNWIND $keys AS k MATCH (n:LagoCustomer {externalId: k}) WITH k, collect(n) AS found RETURN k AS key, found[0..2] AS ns' });
+const { c } = (await gateway.kg.query({ cypher: 'MATCH (c:LagoCustomer {externalId: $x}) RETURN c', params: JSON.stringify({ x: ID }) })).rows[0];
+await c.refresh();
+return { identity: await identityOf('LagoCustomer'), found: reread.rows[0] ? reread.rows[0].ns.length : 0,
+  apiCalls: reread.cost ? reread.cost.apiCalls : null, refreshed: c.externalId,
+  reads: { LagoCustomer: reads('LagoCustomer'), LagoInvoice: reads('LagoInvoice'), LagoSubscription: reads('LagoSubscription') } };
+""".replace("ID", json.dumps(os.environ["PROBE_ID"]))
+sid, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "realm-lago-verify", "version": "1"}}})
+post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+_, out = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code_mode", "arguments": {"script": script}}}, sid)
+text = ""
+for line in out.splitlines():
+    if line.startswith("data:"):
+        d = json.loads(line[5:])
+        text += "".join(c.get("text") or "" for c in d.get("result", {}).get("content", [])) + (str(d["error"]) if "error" in d else "")
+# The door may put an orientation block before the result: the result is the first line opening an object.
+i = text.find("\n{"); body = text[i + 1:] if i >= 0 else text[text.find("{"):]
+body = body[:body.find("\n[Data notes")] if "\n[Data notes" in body else body
+try: print(json.dumps(json.loads(body, strict=False)))
+except ValueError: print(json.dumps({"error": text[:300]}))
+PY
+)
+  mval() { printf '%s' "$M" | python3 -c 'import json,sys; d=json.load(sys.stdin); v=eval(sys.argv[1], {"d": d}); print(v)' "$1" 2>/dev/null || echo "unreadable: $(printf '%s' "$M" | head -c 200)"; }
+  check "a customer's identity" "externalId" "$(mval 'd["identity"]')"
+  check "a live re-read by identity finds the one customer" "1" "$(mval 'd["found"]')"
+  at_most "a live re-read by identity" 1 "$(mval 'd["apiCalls"]')"
+  check "refresh() reads the tracked customer again" "$PROBE_ID" "$(mval 'd["refreshed"]')"
+  for m in LagoCustomer.standing LagoCustomer.exposure LagoCustomer.renewals LagoInvoice.collection LagoSubscription.annualValue LagoSubscription.renewals; do
+    check "$m is declared read-only" "True" "$(mval "d['reads']['${m%%.*}']['${m#*.}']")"
+  done
+  for m in LagoCustomer.subscribe LagoInvoice.writeOff; do
+    check "$m writes, and is not declared read-only" "False" "$(mval "d['reads']['${m%%.*}'].get('${m#*.}')")"
+  done
+else
+  echo "  SKIP the code door: unset SKIP_CODE_MODE to check the methods' declarations and a re-read's cost"
 fi
 
 echo "== L1: the traversal, by the VOCABULARY's labels, reconciles =="
@@ -412,7 +488,7 @@ i = next((i for i in range(1, 40) if short(i)), 1)
 first = addm(i).replace(day=1); last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
 before = first - dt.timedelta(days=1)
 cur = lago(s)
-json.dump({"probe": byid[s["external_customer_id"]]["name"], "probeSub": s["external_id"], "anchorDay": D,
+json.dump({"probe": byid[s["external_customer_id"]]["name"], "probeId": s["external_customer_id"], "probeSub": s["external_id"], "anchorDay": D,
            "today": f"{cur[0]}:{cur[1]}:{cur[2]}",
            "before": str(before), "beforeWant": period(before), "inShort": str(first), "inShortWant": period(first),
            "onShortEnd": str(last), "onShortEndWant": period(last),
@@ -429,6 +505,50 @@ for when in before inShort onShortEnd; do
   V=$(view LagoCustomerSubscriptions "$(jargs customer "$RPROBE" asOf "$D")")
   check "view: as of $D, period and renewal by the anniversary rule" "$(rt ${when}Want)" "$(per "$V")"
 done
+# The same rule through the customer's method, as a code-mode script calls it: renewals({from})
+# gives the period `from` falls in and the renewal after it, today and around the short month.
+if [ -z "${SKIP_CODE_MODE:-}" ]; then
+  RM=$(LRF="$LRF" APPLIANCE="$APPLIANCE" python3 - <<'PY'
+import base64, json, os, urllib.request
+t = json.load(open(os.environ["LRF"]))
+url = os.environ["APPLIANCE"] + os.environ.get("MCP_PATH", "/mcp/chat")
+auth = ("Bearer " + os.environ["TOKEN"]) if os.environ.get("TOKEN") else "Basic " + base64.b64encode(os.environ["AUTH"].encode()).decode()
+H = {"Authorization": auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+def post(body, sid=None):
+    r = urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), dict(H, **({"Mcp-Session-Id": sid} if sid else {}))), timeout=300)
+    return r.headers.get("Mcp-Session-Id"), r.read().decode()
+script = """
+const { c } = (await gateway.kg.query({ cypher: 'MATCH (c:LagoCustomer {externalId: $x}) RETURN c', params: JSON.stringify({ x: ID }) })).rows[0];
+const out = {};
+for (const [k, from] of Object.entries(DAYS)) {
+  const p = (await c.renewals(from ? { from } : {})).periods.find((p) => p.subscription === SUB);
+  out[k] = p ? p.periodStart + ':' + p.periodEnd + ':' + p.renewsOn : 'none';
+}
+return out;
+""".replace("ID", json.dumps(t["probeId"])).replace("SUB", json.dumps(t["probeSub"])).replace(
+    "DAYS", json.dumps({"today": "", "before": t["before"], "inShort": t["inShort"], "onShortEnd": t["onShortEnd"]}))
+sid, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "realm-lago-verify", "version": "1"}}})
+post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+_, out = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code_mode", "arguments": {"script": script}}}, sid)
+text = ""
+for line in out.splitlines():
+    if line.startswith("data:"):
+        d = json.loads(line[5:])
+        text += "".join(c.get("text") or "" for c in d.get("result", {}).get("content", [])) + (str(d["error"]) if "error" in d else "")
+i = text.find("\n{"); body = text[i + 1:] if i >= 0 else text[text.find("{"):]
+body = body[:body.find("\n[Data notes")] if "\n[Data notes" in body else body
+try: print(json.dumps(json.loads(body, strict=False)))
+except ValueError: print(json.dumps({"error": text[:300]}))
+PY
+)
+  rmv() { printf '%s' "$RM" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get(sys.argv[1], "unreadable: " + json.dumps(d)[:200]))' "$1"; }
+  check "method: as of today, renewals() gives Lago's period and the next period's start" "$(rt today)" "$(rmv today)"
+  for when in before inShort onShortEnd; do
+    check "method: as of $(rt $when), renewals() gives the period and renewal by the anniversary rule" "$(rt ${when}Want)" "$(rmv $when)"
+  done
+else
+  echo "  SKIP the code door: unset SKIP_CODE_MODE to check renewals() against the same days"
+fi
 V=$(view LagoRecurringRevenue '{"limit":100000}')
 # Compared as one digest: one entry per customer and currency, thousands long.
 check "view: every customer's next renewal is the earliest next period start Lago reports" "$(rt nextRenewals | shasum | cut -c1-12)" "$(vans "$V" 'print(",".join(sorted("%s:%s:%s" % (r["customerExternalId"], r["currency"], r["nextRenewal"]) for r in d["data"])))' | shasum | cut -c1-12)"

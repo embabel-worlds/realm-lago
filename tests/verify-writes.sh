@@ -5,11 +5,12 @@
 # own Lago from stack/compose.yml under a separate project on other ports, exercises the verbs there,
 # and removes that Lago, volumes included.
 #
-# It runs the realm's COMPILED methods (dist/api/*.js) with a gateway that sends each verb exactly
-# as apis/lago.json declares it, so it proves method, verb and Lago together. It does not go
-# through an appliance: the appliance's Lago is the demo's, and these writes cannot be undone there.
+# It runs the realm's methods (wasm/) in Node with a gateway that sends each verb exactly as
+# apis/lago.json declares it, so it proves method, verb and Lago together. It does not go through an
+# appliance: the appliance's Lago is the demo's, and these writes cannot be undone there. Nor does it
+# say that Worlds lets the methods write, which it doesn't yet (README).
 #
-#   sh tests/verify-writes.sh          (needs Docker and Node; KEEP=1 leaves the disposable Lago up)
+#   sh tests/verify-writes.sh          (needs Docker and Node 23 or later; KEEP=1 leaves the disposable Lago up)
 set -e
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT=lago-verify
@@ -24,8 +25,9 @@ for i in $(seq 1 60); do
 done
 KEY=$(docker run --rm -v "${PROJECT}_lago-state:/state" alpine sh -c '. /state/lago.env; echo $LAGO_ORG_API_KEY')
 
-LAGO="http://127.0.0.1:$PORT/api/v1" KEY="$KEY" SPEC="$DIR/apis/lago.json" DIST="$DIR/dist/api" node - <<'JSEOF'
-const fs = require("fs");
+LAGO="http://127.0.0.1:$PORT/api/v1" KEY="$KEY" SPEC="$DIR/apis/lago.json" HANDLERS="$DIR/wasm/handlers.ts" node --no-warnings --import "$DIR/tests/methods/realm-types.mjs" --input-type=module - <<'JSEOF'
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 const spec = JSON.parse(fs.readFileSync(process.env.SPEC, "utf8"));
 const base = process.env.LAGO, key = process.env.KEY;
 let bad = 0;
@@ -53,8 +55,7 @@ for (const [id, op] of Object.entries(ops)) lago[id] = (args = {}) => {
 };
 const gateway = { lago };
 const bind = (Klass, fields) => Object.assign(Object.assign(new Klass(), fields), { gateway });
-const { LagoCustomer } = require(process.env.DIST + "/lago-customer.js");
-const { LagoInvoice } = require(process.env.DIST + "/lago-invoice.js");
+const { LagoCustomer, LagoInvoice } = await import(pathToFileURL(process.env.HANDLERS).href);
 
 (async () => {
   const tag = "verify-" + Date.now();

@@ -49,6 +49,15 @@ definition of "the same account", and a realm that kept a copy of it would drift
   (annualized through each plan's interval), `LagoSubscriptionsByStatus`, `LagoPaymentStatusCounts`,
   `LagoCustomers`, `LagoPlanMix`. All prefixed: view names resolve globally across realms. Views return
   money in **major units**, per currency.
+- `realm.ts` — says that the classes in `wasm/` are this realm's types, and carries the realm's name,
+  version and description, which must match `realm.yml`. Everything else stays in the folders above.
+- `wasm/` — the methods on a customer, an invoice and a subscription, in TypeScript. Worlds builds them to
+  WebAssembly when the realm is installed, so no built file is kept here. `wasm/METHODS.md` says what each
+  answers and why.
+- `skills/lago-billing/` — tells an agent how to find one customer exactly, and which method answers which
+  question.
+- `tests/*.test.ts`, `tests/methods/` — unit tests of the methods and of the declarations around them:
+  `npm test`. They need no Lago.
 - `tests/accuracy.py` — every view against Lago's whole listings: exactly the right rows, and that a caller
   is told what was left out. `tests/stub_lago.py` serves the same book with drafts, voided invoices, ended
   subscriptions and crowded searches added, which a live book may not have and a filter is only proven by.
@@ -101,6 +110,7 @@ every Lago release accepts.
 | Question | Sent to Lago | Calls |
 |---|---|---|
 | one customer by external id | `customers?external_id=` | 1 |
+| one customer by its identity alone (`MATCH (c:LagoCustomer {externalId: …})`, how a tracked customer is read again) | `customers/{external_id}` | 1 |
 | one customer's invoices by name (`LagoInvoiceSearch`, `LagoCustomerInvoices`) | `invoices?search_term=` | 1 |
 | one customer by name (`LagoCustomerSearch`), then their subscriptions | `customers?search_term=`, then `subscriptions?external_customer_id=` | 2 |
 | one customer's invoices, subscriptions | `external_customer_id=` | 1 each |
@@ -124,26 +134,37 @@ per record, so it is set by the most volatile thing the read holds.
 
 ## Working on what billing finds
 
-`LagoCustomer` and `LagoInvoice` carry methods, written in TypeScript in `src/api/`, each calling
-one of two write verbs in `apis/lago.json`. Each file there is a gateway namespace named after
-it, `lago-customer.ts` as `lago_customer`. The `lago_` matters: a namespace that two installed
-realms both contribute is withdrawn from both, and a CRM realm has a customer too.
+The types carry methods, written in TypeScript in `wasm/`, so a record found by a query is worked on where
+it is found:
 
 | Type | Method | Does |
 |---|---|---|
+| `LagoCustomer` | `standing()` | says whether the customer is in good standing or in arrears, since when and why, with what they owe per currency |
+| `LagoCustomer` | `exposure()` | their active subscriptions annualized, and what they owe now, per currency |
+| `LagoCustomer` | `renewals({from?, to?})` | every renewal in a window, and the period `from` falls in |
 | `LagoCustomer` | `subscribe({planCode, subscriptionId, name?, startsAt?})` | starts billing on a plan; the same `subscriptionId` again returns the subscription already there |
+| `LagoInvoice` | `collection()` | what collection tried and how it ended, with an imported invoice's own dates |
 | `LagoInvoice` | `writeOff()` | voids an unpaid invoice; final, and refused for a paid one before Lago is asked |
+| `LagoSubscription` | `annualValue()` | its price annualized through its plan's interval |
+| `LagoSubscription` | `renewals({from?, to?})` | every renewal in a window |
 
 Read with `gateway.cypher.query`, bind a row with `state.set`, and call the method on
-`state.get(...)`. Each verb declares `x-embabel-effect`: what it changes, whether it can be undone,
-and what identifies a repeat. Both are `sensitive`, because both move money, so an agent asks a
-person before either even when its authority lets it act.
+`state.get(...)`. To change one: edit `wasm/`, run `npm run typecheck` and `npm test`, then refresh the
+realm (`realm_refresh`), which builds it again. All but `subscribe` and `writeOff` only read, and are
+declared `@Reads()`, so Worlds runs them with writes refused.
+
+**`subscribe` and `writeOff` don't work yet.** Worlds refuses them before anything is sent, because this
+realm doesn't declare Lago's API in the form Worlds needs before a method may call it. Until it does, call
+the write operations themselves, `lagoSubscriptionCreate` and `lagoInvoiceVoid`. Each declares
+`x-embabel-effect`: what it changes, whether it can be undone, and what identifies a repeat. Both are
+`sensitive`, because both move money, so an agent asks a person before either even when its authority
+lets it act.
 
 **No payment reminders.** Lago's own reminder, the payment request, is a paid feature, and the open
 source edition refuses it (`feature_unavailable`). Chasing an invoice goes through the CRM or the
 support desk instead: a note and a follow-up on the customer, or a reply on their conversation.
 
-`tests/verify-writes.sh` proves both methods against a disposable Lago it starts and removes,
+`tests/verify-writes.sh` proves both methods, run in Node, against a disposable Lago it starts and removes,
 never the one holding the book: a void cannot be undone, and a subscription's invoices outlive it.
 `verify.sh` runs it with `VERIFY_WRITES=1`.
 
