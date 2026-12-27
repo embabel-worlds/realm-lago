@@ -30,7 +30,8 @@ calls.
   month), the 1st for calendar billing. They are counted from the anchor, not from Lago's
   current period, so any window is answered. `periods` gives, per subscription, the period
   `from` falls in and the first renewal after it, the same as LagoCustomerSubscriptions as of
-  that day.
+  that day. Prices are of the plan the subscription is on now. A plan change already scheduled is
+  not applied; `nextPlanCode` names the plan it moves to.
 
 **LagoInvoice**:
 

@@ -18,9 +18,9 @@ interface RealmGateway {
   realm: { query(args: { cypher: string; params?: Record<string, unknown> }): Promise<QueryResult> };
 }
 
-/* The engine's words for an answer that is missing records, as opposed to advice about a query. */
+/* The engine's words for an answer that is missing records, or a value on one, as opposed to advice about a query. */
 const INCOMPLETE =
-  /^(PRODUCER_ERROR|PARTIAL_RESULT|INCOMPLETE_\w+|TOO_EXPENSIVE|MATERIALIZATION_FAILED|FILTER_STARVED|NEEDS_FILTER|LOOKUP_FAULT|UNMET_DEMAND|UNAVAILABLE|SOURCE_UNREADABLE|SOURCE_UNANSWERED|FAILED):/;
+  /^(PRODUCER_ERROR|PARTIAL_RESULT|INCOMPLETE_\w+|TOO_EXPENSIVE|MATERIALIZATION_FAILED|FILTER_STARVED|NEEDS_FILTER|LOOKUP_FAULT|UNMET_DEMAND|UNAVAILABLE|SOURCE_UNREADABLE|SOURCE_UNANSWERED|FILTER_REJECTED|COMPUTE_FAILED|UNLINKED_CHILDREN|FAILED):/;
 
 /** Every statement a method sends ends in this, the most rows a realm's own read may return. */
 export const CAP = 512;

@@ -55,7 +55,7 @@ test("history parses the book's metadata into dates, attempts, refunds and dispu
   assert.equal(history([{ key: "dates", value: "issued=2026-03-01;due=2026-03-31;paid=" }]).paidOn, null);
 });
 
-test("standing: in arrears on an unpaid invoice Lago flags overdue, with failed and disputes", async () => {
+test("standing: in arrears on an unpaid invoice past its due day, with failed and disputes", async () => {
   const g = stubGateway([["HAS_INVOICE", { rows: [
     { number: "A-1", paymentStatus: "failed", overdue: true, currency: "GBP", amountDue: 100, dueOn: "2026-05-01" },
     { number: "A-2", paymentStatus: "pending", overdue: false, currency: "GBP", amountDue: 50.25, dueOn: "2026-07-01" },
@@ -99,7 +99,7 @@ test("renewals are every period start of the active subscriptions in the window"
   ] }]]);
   const r = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-07-01", to: "2026-09-30" });
   assert.deepEqual(r.renewals.map((x) => [x.renewsOn, x.subscription]), [["2026-07-22", "s1"], ["2026-07-31", "s3"], ["2026-08-22", "s1"], ["2026-08-31", "s3"], ["2026-09-22", "s1"], ["2026-09-30", "s3"]]);
-  assert.deepEqual(r.periods.find((p) => p.subscription === "s3"), { subscription: "s3", periodStart: "2026-06-30", periodEnd: "2026-07-30", renewsOn: "2026-07-31" });
+  assert.deepEqual(r.periods.find((p) => p.subscription === "s3"), { subscription: "s3", periodStart: "2026-06-30", periodEnd: "2026-07-30", renewsOn: "2026-07-31", nextPlanCode: null });
   const y = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-12-15", to: "2027-01-15" });
   assert.deepEqual(y.renewals.filter((x) => x.subscription === "s2").map((x) => x.renewsOn), ["2027-01-01"]);
 });
@@ -191,6 +191,23 @@ test("a customer with nothing to find is answered as having none, and a record t
   await assert.rejects(() => instance(LagoSubscription, { id: "s", externalId: "s1" }, stubGateway([])).renewals(), /s1 renews: the object has no start day/);
 });
 
+test("a scheduled plan change is named beside renewals that leave it out", async () => {
+  const sub = { id: "s", externalId: "s1", interval: "monthly", amount: 100, currency: "USD", status: "active", billingTime: "anniversary", subscriptionAt: "2026-01-15T00:00:00Z", nextPlanCode: "basic-yearly" };
+  const g = stubGateway([["MATCH", { rows: [sub] }]]);
+  const r = await instance(LagoCustomer, { externalId: "C-1" }, g).renewals({ from: "2026-07-01", to: "2026-07-31" });
+  assert.deepEqual(r.periods, [{ subscription: "s1", periodStart: "2026-06-15", periodEnd: "2026-07-14", renewsOn: "2026-07-15", nextPlanCode: "basic-yearly" }]);
+  assert.match(g.sent[0].cypher, /s\.nextPlanCode AS nextPlanCode/);
+  assert.equal((await instance(LagoSubscription, sub, g).renewals()).nextPlanCode, "basic-yearly");
+});
+
+test("an amount that was not read is never answered as nothing owed", async () => {
+  for (const method of ["standing", "exposure"]) {
+    const g = stubGateway([["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [{ number: "A-1", paymentStatus: "pending", overdue: true, dueOn: "2026-05-01", currency: "USD", amountDue: null }] }]]);
+    await assert.rejects(() => instance(LagoCustomer, { externalId: "C-1" }, g)[method](), /no amount was read for invoice A-1/, method);
+    assert.match(g.sent.at(-1).cypher, /i\.number AS number/);
+  }
+});
+
 test("no answer from a read that failed, was cut short, or did not find the record", async () => {
   const methods = [
     [LagoCustomer, { externalId: "C-1" }, "standing"], [LagoCustomer, { externalId: "C-1" }, "exposure"], [LagoCustomer, { externalId: "C-1" }, "renewals"],
@@ -200,7 +217,7 @@ test("no answer from a read that failed, was cut short, or did not find the reco
   const row = { id: "s", interval: "monthly", amount: 1, currency: "USD", paymentStatus: "pending", amountDue: 1 };
   for (const [Cls, self, method] of methods) {
     const ask = (answer) => instance(Cls, self, stubGateway([["MATCH", answer]]))[method]();
-    for (const warning of ["PRODUCER_ERROR: Lago answered 500", "PARTIAL_RESULT: 20 pages were read"]) {
+    for (const warning of ["PRODUCER_ERROR: Lago answered 500", "PARTIAL_RESULT: 20 pages were read", "COMPUTE_FAILED: overdue on 1 record", "UNLINKED_CHILDREN: 1 entry has no id", "FILTER_REJECTED: status"]) {
       await assert.rejects(() => ask({ rows: [row], warnings: [warning] }), /could not be read in full/, method);
     }
   }

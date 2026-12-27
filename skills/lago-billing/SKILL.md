@@ -18,7 +18,7 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 ```
 
 - The name is matched **exactly**. A name that differs by a legal suffix, a prefix or a code ("Bluth", "Bluth Company Ltd") is a **different customer**: never call its methods, or report its figures, as the one asked about.
-- No rows: no customer has that exact name, and that is the answer. Say so; mention a near match separately if you looked for one.
+- No rows: capitals, spaces or punctuation may be typed differently ("bluth company"), and this query compares them. Run `view_run` `LagoFindCustomer` with `{ name }`, which does not. A row with `exactName` true is the customer: find it again by its `customerExternalId`. `NO CUSTOMER NAMED` is the answer: say so.
 - Only part of the name known: `view_run` `LagoFindCustomer` with `{ name, similar: true }`. Its first row says whether a customer has exactly that name (`exactName`); similar names follow in `similarCustomer`, with no id and no figures. Ask the person which they meant, then use that name. When an exact record exists, answer for it alone.
 - More than one row: customers can share a name; say which (by `externalId`) you mean.
 - By id: `WHERE c.externalId = 'cus_Bluth00000017'`.
@@ -29,7 +29,7 @@ const c = rows[0].c;   // a LagoCustomer: c.externalId, c.name, and its methods
 |---|---|---|
 | "Is X in good standing / in arrears? since when?" | `await c.standing()` | `standing` good or in-arrears, `since`, `arrears` and `outstanding` per currency, overdue invoices, failed collections, `reasons` |
 | "What would we lose if X left? X's ARR? what do they owe?" | `await c.exposure()` | `annualRecurring` per currency, the active subscriptions behind it, `owed` per currency |
-| "When does X renew (as of a day)?" | `await c.renewals({ from, to })` | every renewal in the window — the day a new period STARTS (days `YYYY-MM-DD`; default today + 90 days) — with the price; `periods` gives the period `from` falls in and the next renewal after it, so pass the question's own "today" as `from` |
+| "When does X renew (as of a day)?" | `await c.renewals({ from, to })` | every renewal in the window — the day a new period STARTS (days `YYYY-MM-DD`; default today + 90 days) — with the price; `periods` gives the period `from` falls in and the next renewal after it, so pass the question's own "today" as `from`. Prices are today's plan's: a `nextPlanCode` there means a scheduled change these renewals leave out, so say so |
 | "What did collection try on invoice N?" | find `(b:LagoBooks {scope:'all'})-[:HAS_INVOICE]->(i:LagoInvoice) WHERE i.invoiceStatus = 'finalized' AND i.number = $n`, then `await i.collection()` | attempts, refunds, disputes, the business's own issue/due/paid dates |
 | "What is invoice N still owed?" | read `i.amountDue`, `i.currency`, `i.overdue` and `i.dueOn` | no method: they are on the invoice |
 | "What is subscription S worth a year?" | `await s.annualValue()` | annualized price with its plan; `status` says whether it still bills |
