@@ -133,7 +133,7 @@ test("two subscriptions of one external id, as a plan change leaves them, are to
   assert.deepEqual([now.status, now.plan.code, now.annualValue], ["active", "pro", { amount: 900, currency: "USD" }]);
   assert.deepEqual([(await ask("old").annualValue()).annualValue.amount, (await ask("old").annualValue()).status], [120, "terminated"]);
   await assert.rejects(() => ask().annualValue(), /2 subscriptions have the externalId s1/);
-  await assert.rejects(() => ask("other").annualValue(), /no plan was found/);
+  await assert.rejects(() => ask("other").annualValue(), /Lago has no subscription s1 with the id other/);
   // An ended subscription doesn't renew, though its record says no end date.
   assert.deepEqual((await ask("old").renewals({ from: "2026-02-01", to: "2026-04-30" })).renewals, []);
   assert.deepEqual((await ask("new").renewals({ from: "2026-02-01", to: "2027-02-01" })).renewals, ["2027-01-31"]);
@@ -188,7 +188,7 @@ test("a customer with nothing to find is answered as having none, and a record t
     const quiet = stubGateway([["MATCH", { rows: planless }]]);
     await assert.rejects(() => instance(LagoCustomer, { externalId: "C-1" }, quiet)[method](), /cannot (annualize|say when) s1/, method);
   }
-  await assert.rejects(() => instance(LagoSubscription, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ id: "s", status: "active", interval: "monthly" }] }]])).renewals(), /s1 renews: no start day was read/);
+  await assert.rejects(() => instance(LagoSubscription, { id: "s", externalId: "s1" }, stubGateway([["MATCH", { rows: [{ id: "s", status: "active", interval: "monthly" }] }]])).renewals(), /s1 renews: no start day or plan interval was read/);
 });
 
 test("no records are 'none' only for a customer Lago has", async () => {
@@ -238,6 +238,31 @@ test("what is owed is never guessed from an invoice read in part or in words thi
   const g = stubGateway([["HAS_CUSTOMER]", { rows: [{ externalId: "C-1" }] }], ["HAS_SUBSCRIPTION]", { rows: [] }], ["HAS_INVOICE", { rows: [] }]]);
   await instance(LagoCustomer, { externalId: "C-1" }, g).exposure();
   assert.match(g.sent.find((s) => s.cypher.includes("HAS_INVOICE")).cypher, /i\.paymentStatus <> 'succeeded' OR i\.paymentStatus IS NULL/);
+});
+
+test("a paid invoice owes nothing, whatever it lacks, and its lost dispute still counts", async () => {
+  const paid = { number: "A-0", paymentStatus: "succeeded", overdue: false, dueOn: null, currency: null, amountDue: null, disputeLostOn: "2026-02-01T00:00:00Z" };
+  const owing = { number: "A-1", paymentStatus: "pending", overdue: false, dueOn: "2026-07-01", currency: "USD", amountDue: 5 };
+  const s = await instance(LagoCustomer, { externalId: "C-1" }, stubGateway([["HAS_INVOICE", { rows: [paid, owing] }]])).standing();
+  assert.deepEqual([s.standing, s.outstanding, s.unpaidInvoices, s.disputesLost], ["good", [{ amount: 5, currency: "USD" }], 1, 1]);
+});
+
+test("a subscription Lago ended with its deleted plan is still answered for, and still counted beside its successor", async () => {
+  const start = { amount: 10, currency: "USD", subscriptionAt: "2026-01-15T00:00:00Z", billingTime: "anniversary" };
+  const old = { ...start, id: "old", status: "terminated", code: "retired", name: null, interval: null };
+  const now = { ...start, id: "new", status: "active", code: "pro", name: "Pro", interval: "monthly" };
+  const g = stubGateway([["ON_PLAN", { rows: [old, now] }]]);
+  const on = (id) => instance(LagoSubscription, { ...(id ? { id } : {}), externalId: "s1" }, g);
+  const v = await on("old").annualValue();
+  assert.deepEqual([v.status, v.plan.code, v.price, v.annualValue], ["terminated", "retired", { amount: 10, currency: "USD" }, null]);
+  const r = await on("old").renewals();
+  assert.deepEqual([r.status, r.interval, r.renewals], ["terminated", null, []]);
+  assert.equal((await on("new").annualValue()).annualValue.amount, 120);
+  // A plan matched outright drops the ended one, and an object with no id would be answered for the other.
+  assert.match(g.sent[0].cypher, /OPTIONAL MATCH \(s:LagoSubscription\)-\[:ON_PLAN\]/);
+  await assert.rejects(() => on().annualValue(), /2 subscriptions have the externalId s1/);
+  const planless = stubGateway([["ON_PLAN", { rows: [{ ...now, interval: null }] }]]);
+  await assert.rejects(() => instance(LagoSubscription, { id: "new", externalId: "s1" }, planless).renewals(), /no start day or plan interval was read/);
 });
 
 test("a price with no currency is no price, and a billing time that was not read gives no date", async () => {

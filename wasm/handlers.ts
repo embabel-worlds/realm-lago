@@ -146,21 +146,19 @@ export class LagoCustomer extends LagoCustomerCommands {
     const rows = await ofCustomer(this.gateway, "this customer's invoices",
       `${INVOICES} RETURN i.number AS number, i.paymentStatus AS paymentStatus, i.overdue AS overdue, i.currency AS currency,
               i.amountDue AS amountDue, i.dueOn AS dueOn, i.disputeLostOn AS disputeLostOn LIMIT ${CAP}`, customerKey(this.externalId));
-    const all = rows.map((r) => ({
+    // Only an unpaid invoice's amount is asked for: a paid one owes nothing, whatever else it lacks.
+    const unpaid = rows.filter(isUnpaid).map((r) => ({
       number: text(r.number),
       status: text(r.paymentStatus),
-      unpaid: isUnpaid(r),
       overdue: flag(r.overdue),
       due: owed(r),
       dueOn: text(r.dueOn),
-      disputeLost: text(r.disputeLostOn) !== null,
     }));
-    const unpaid = all.filter((i) => i.unpaid);
     const undated = unpaid.filter((i) => i.overdue === null || !i.dueOn);
     if (undated.length) throw new Error(`cannot say whether ${undated.map((i) => String(i.number)).join(", ")} is overdue: no due day was read`);
     const overdue = unpaid.filter((i) => i.overdue).sort((a, b) => String(a.dueOn).localeCompare(String(b.dueOn)));
     const failed = unpaid.filter((i) => i.status === "failed");
-    const disputes = all.filter((i) => i.disputeLost);
+    const disputes = rows.filter((r) => text(r.disputeLostOn) !== null);
     const arrears = perCurrency(overdue.map((i) => i.due));
     const outstanding = perCurrency(unpaid.map((i) => i.due));
     const reasons: string[] = [];
@@ -285,21 +283,22 @@ export class LagoInvoice extends LagoInvoiceCommands {
 /*
  * A subscription and its plan as Lago has them now. Everything a figure or a date rests on is read here and not off
  * the object, which may be from before a plan change, or carry only some of its fields: an end or a change it does
- * not mention would read as none.
+ * not mention would read as none. The plan is optional: Lago ends a deleted plan's subscriptions and lists them still,
+ * but no longer answers for the plan.
  */
 async function subscriptionNow(gateway: unknown, self: { id?: unknown; externalId?: unknown }): Promise<Row> {
   const externalId = text(self.externalId);
   if (!externalId) throw new Error("not a Lago subscription: the object has no externalId; find one with a query first");
-  const rows = await read(gateway, "this subscription's plan",
+  const rows = await read(gateway, "this subscription",
     `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription) WHERE s.externalId = $externalId
-     MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
-     RETURN s.id AS id, s.status AS status, p.code AS code, p.name AS name, p.interval AS interval, s.amount AS amount, s.currency AS currency,
+     OPTIONAL MATCH (s:LagoSubscription)-[:ON_PLAN]->(p:LagoPlan)
+     RETURN s.id AS id, s.status AS status, s.planCode AS code, p.name AS name, p.interval AS interval, s.amount AS amount, s.currency AS currency,
             s.endingOn AS endingOn, s.nextPlanCode AS nextPlanCode, s.billingTime AS billingTime, s.subscriptionAt AS subscriptionAt, s.startedOn AS startedOn
      LIMIT ${CAP}`, { externalId });
   // Lago gives the subscription a plan change starts the external id of the one it ends, so the id decides.
   const id = text(self.id);
   const own = id === null ? rows : rows.filter((r) => text(r.id) === id);
-  if (own.length === 0) throw new Error(`no plan was found for subscription ${externalId}`);
+  if (own.length === 0) throw new Error(`Lago has no subscription ${externalId}${id === null ? "" : ` with the id ${id}`}, or it could not be read`);
   if (own.length > 1) throw new Error(`${own.length} subscriptions have the externalId ${externalId}, and the object has no id to say which; find it with a query that returns the whole subscription`);
   return own[0];
 }
@@ -326,7 +325,8 @@ export class LagoSubscription extends Entity {
    * (weekly 52, monthly 12, quarterly 4, semiannual 2, yearly 1), as money, with the plan it is on.
    * status says whether it bills: only an active one is recurring revenue. annualValue is today's price for
    * a whole year: endingOn is the day it is set to end and nextPlanCode the plan it is set to move to, each null when
-   * there is none, so say so beside the figure. annualValue is null when no price or known interval was read.
+   * there is none, so say so beside the figure. annualValue is null when no price or known interval was read,
+   * as for an ended subscription whose plan Lago has deleted.
    */
   @Reads()
   async annualValue() {
@@ -359,10 +359,9 @@ export class LagoSubscription extends Entity {
     const interval = text(s.interval);
     const start = startDay(s.subscriptionAt, s.startedOn);
     if (!status) throw new Error(`cannot say whether ${this.externalId} renews: no status was read`);
-    if (!interval) throw new Error(`subscription ${this.externalId}'s plan has no interval`);
     const known = { window: { from, to }, status, interval, endingOn: day(s.endingOn), nextPlanCode: text(s.nextPlanCode) };
     if (status !== "active") return { ...known, renewals: [] as string[] };
-    if (!start) throw new Error(`cannot say when ${this.externalId} renews: no start day was read`);
+    if (!start || !interval) throw new Error(`cannot say when ${this.externalId} renews: no start day or plan interval was read`);
     return { ...known, renewals: renewalsBetween(start, interval, s.billingTime, from, to, known.endingOn) };
   }
 }
