@@ -83,7 +83,7 @@ describe("the methods", () => {
 
   it("call the operations realm.ts declares, each of them, under its name", () => {
     const called = [...commandsSource.matchAll(/\)\.(lago\w+)\(/g)].map(([, id]) => id);
-    expect(called.sort()).toEqual(Object.keys(operations).sort());
+    expect([...new Set(called)].sort()).toEqual(Object.keys(operations).sort());
     expect(commandsSource).toContain(`}).${apiName};`);
   });
 
@@ -136,7 +136,7 @@ describe("apis/lago-writes.json", () => {
   // Lago's own fields are ids, which tell the owner nothing. It permits no field of these names, and does nothing with them.
   it("requires the words the owner is shown, and says that Lago ignores them", () => {
     const { subscription, ...said } = bodyOf("lagoSubscriptionCreate").properties;
-    const sometimes = ["minimum", "trial", "customer_time_zone", "invoice_text"];
+    const sometimes = ["already_on_this_plan", "minimum", "trial", "customer_time_zone", "invoice_text"];
     expect(bodyOf("lagoSubscriptionCreate").required).toEqual([...Object.keys(said).filter((field) => !sometimes.includes(field)), "subscription"]);
     expect(subscription.required).toEqual(["external_customer_id", "plan_code", "external_id"]);
     expect(bodyOf("lagoInvoiceVoid").required).toEqual(["invoice_number", "customer", "customer_id", "amount_owed"]);
@@ -158,7 +158,7 @@ describe("apis/lago-writes.json", () => {
       lagoInvoiceVoid: {
         approval: "always",
         system: "Lago",
-        subject: { name: "invoice", key: "lago_id" },
+        subject: { name: "invoice", key: "invoice_number" },
         writes: "void an invoice",
         reversible: "no: a void is final; the amount would have to be invoiced again",
         idempotencyKey: ["lago_id"],

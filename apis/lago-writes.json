@@ -74,17 +74,32 @@
   "/subscriptions": {
    "get": {
     "operationId": "lagoSubscriptionShow",
-    "summary": "The active subscription with an id, whoever has it",
-    "description": "`subscriptions` holds it, or nothing. Lago lists only active ones here; one that has yet to start is not among them.",
+    "summary": "The active subscriptions with an id, or of a customer on a plan",
+    "description": "`subscriptions` holds the first 100 and `meta.total_count` says how many there are. An `external_id` finds it whoever has it. Lago lists only active ones here; one that has yet to start is not among them.",
     "parameters": [
      {
       "name": "external_id",
       "in": "query",
-      "required": true,
       "schema": {
        "type": "string"
       },
       "description": "EXACT: the subscription's own id."
+     },
+     {
+      "name": "external_customer_id",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "EXACT: the business's id for the customer."
+     },
+     {
+      "name": "plan_code",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "EXACT: the plan's code."
      }
     ],
     "responses": {
@@ -143,6 +158,10 @@
          "plan_code": {
           "type": "string",
           "description": "The same code as `subscription.plan_code`, without its middle if it is long. Shown to the owner in the request; Lago ignores it."
+         },
+         "already_on_this_plan": {
+          "type": "string",
+          "description": "The customer's subscription to this same plan under another id, since when (the day in UTC), and how many more, such as `as deal-1 since 2026-01-31, and 2 more`; or `could not be checked`. Only when there is one: this bills them for the plan once more. Shown to the owner in the request; Lago ignores it."
          },
          "price": {
           "type": "string",
@@ -253,7 +272,7 @@
      "system": "Lago",
      "subject": {
       "name": "invoice",
-      "key": "lago_id"
+      "key": "invoice_number"
      },
      "writes": "void an invoice",
      "reversible": "no: a void is final; the amount would have to be invoiced again",

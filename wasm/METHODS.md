@@ -81,6 +81,8 @@ and `neighbors()`, which both have. Each command calls one of the realm's write 
   plan, so that is refused here. An active subscription is looked up in Lago; one that has yet to start comes from the
   realm's own read, which may be five minutes old, and the request warns of the plan change for that case. Lago makes a customer it
   doesn't have, so the call fails when Lago has none with that id.
+- Another `subscriptionId` on a plan the customer has already is asked for, with that said in the request (`already_on_this_plan`), because it
+  is the likeliest way to bill twice and is sometimes meant. When Lago's list isn't whole, the request says it could not be checked.
 - A request shows 60 characters of a value. A longer id is shown by both its ends; the call sends it whole.
 - `writeOff` refuses an invoice that is paid, because Lago wouldn't. It can't see a payment made between the asking and
   the yes: Lago voids that invoice. Self-billed invoices are refused, being owed to the customer and not by them.

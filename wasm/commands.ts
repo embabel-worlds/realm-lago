@@ -12,7 +12,7 @@
  * never taken from the object, which may be old or carry whatever its caller put there.
  */
 import { Entity, Reads } from "@embabel/realm-types";
-import { num, read, text } from "./read.ts";
+import { CAP, num, read, text, uncapped } from "./read.ts";
 import type { Row } from "./read.ts";
 
 export interface Subscription {
@@ -85,16 +85,27 @@ const already = (note: string): Outcome => ({ sent: true, status: "already", req
 /** Returned and not thrown, because the host doesn't pass a thrown message on to the caller, who has to know. */
 const refused = (note: string): Outcome => ({ sent: false, status: "refused", request: null, note: `${note}. Nobody was asked and nothing was sent` });
 
-/** What Lago has now under `key` of the answer. A failed read doesn't say whether the record is missing or Lago didn't answer. */
-async function lagoNow<T>(what: string, key: string, asked: Promise<Row | null>): Promise<T> {
+/** Thrown where the owner could not be told what they would agree to. */
+const notAsked = (why: string) => new Error(`${why}. Nobody was asked and nothing was sent`);
+
+/** What Lago's reads answer, each its own part. */
+interface Answers {
+  customers: Row[];
+  subscriptions: Row[];
+  plan: Row;
+  invoice: Row;
+}
+
+/** Lago's answer as it is now, which has `key`. A failed read doesn't say whether the record is missing or Lago didn't answer. */
+async function lagoNow<K extends keyof Answers>(what: string, key: K, asked: Promise<Row | null>): Promise<Pick<Answers, K> & { meta?: Row }> {
   let answer: Row | null;
   try {
     answer = await asked;
   } catch (e) {
-    throw new Error(`${what} could not be read: Lago has none, or didn't answer. Nobody was asked and nothing was sent (${(e as Error)?.message ?? e})`);
+    throw notAsked(`${what} could not be read: Lago has none, or didn't answer (${(e as Error)?.message ?? e})`);
   }
-  if (!answer?.[key]) throw new Error(`${what} could not be read. Nobody was asked and nothing was sent`);
-  return answer[key] as T;
+  if (!answer?.[key]) throw notAsked(`${what} could not be read`);
+  return answer as unknown as Pick<Answers, K> & { meta?: Row };
 }
 
 /* How many decimals Lago's integer amounts leave out, where it isn't two. The owner decides by this figure. */
@@ -107,35 +118,49 @@ const DECIMALS: Record<string, number> = {
 function inWords(cents: unknown, currency: unknown, what: string): string {
   const n = num(cents);
   const code = text(currency);
-  if (n === null || code === null) throw new Error(`${what} has no amount or no currency in Lago, so the owner could not see what they agree to. Nobody was asked and nothing was sent`);
+  if (n === null || code === null) throw notAsked(`${what} has no amount or no currency in Lago, so the owner could not see what they agree to`);
   const decimals = DECIMALS[code] ?? 2;
   return `${(n / 10 ** decimals).toFixed(decimals)} ${code}`;
 }
 
-function priceInWords(plan: Row): string {
-  const some = (v: unknown) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
-  const more = some(plan.charges) || some(plan.fixed_charges) ? ", plus charges" : "";
-  return `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${text(plan.interval) ?? ""} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}, before tax`;
-}
-
-/** What a plan bills whatever is used, and how long its price isn't billed, for the plans that have them. */
+/** A plan's price, what it bills whatever is used, and how long its price isn't billed, for the plans that have them. */
 function termsInWords(plan: Row): Row {
+  const interval = text(plan.interval);
+  // Lago has plans priced by rate cards alone, which it doesn't list with the plan.
+  if (!interval) throw notAsked(`plan ${plan.code} has no billing interval in Lago, so the owner could not see what it costs`);
+  const some = (v: unknown) => Array.isArray(v) && v.length > 0;
+  const more = some(plan.charges) || some(plan.fixed_charges) ? ", plus charges" : "";
   const minimum = plan.minimum_commitment as Row | null | undefined;
   const trial = num(plan.trial_period) ?? 0;
   return {
-    ...(minimum ? { minimum: `${inWords(minimum.amount_cents, plan.amount_currency, `the minimum of plan ${plan.code}`)} ${text(plan.interval) ?? ""}` } : {}),
+    price: `${inWords(plan.amount_cents, plan.amount_currency, `plan ${plan.code}`)} ${interval} in ${plan.pay_in_advance === true ? "advance" : "arrears"}${more}, before tax`,
+    ...(minimum ? { minimum: `${inWords(minimum.amount_cents, plan.amount_currency, `the minimum of plan ${plan.code}`)} ${interval}` } : {}),
     ...(trial > 0 ? { trial: `${trial} days` } : {}),
   };
 }
 
-/** An id as the request has room for it: Worlds shows 60 characters of a value, and long ids often differ only at the end. */
-function idInWords(id: string): string {
+/** How much of one value Worlds shows in a request. */
+const SHOWN = 60;
+
+/** An id as the request has room for it, by both its ends: long ids often differ only at the last. */
+function idInWords(id: string, room = SHOWN): string {
   const all = [...id];
-  return all.length > 60 ? `${all.slice(0, 29).join("")}…${all.slice(-30).join("")}` : id;
+  const end = Math.floor(room / 2);
+  return all.length > room ? `${all.slice(0, room - end - 1).join("")}…${all.slice(-end).join("")}` : id;
 }
 
 /** Lago reads a day as its midnight, and a time without a zone, in UTC. */
 const startInWords = (at: string): string => (at.length === 10 ? `${at} 00:00 UTC` : /(?:Z|[+-]\d{2}:\d{2})$/.test(at) ? at : `${at} UTC`);
+
+/** The first of `subscriptions`, since when, and how many more: `as deal-1 since 2026-01-31, and 2 more`. */
+function alreadyInWords(subscriptions: Row[]): string {
+  const [{ external_id, status, started_at, subscription_at }] = subscriptions;
+  const starts = text(subscription_at)?.slice(0, 10) ?? "";
+  // A change to this plan that waits for the period's end carries the day the subscription first started.
+  const when = status === "active" ? ` since ${String(started_at).slice(0, 10)}` : starts >= new Date().toISOString().slice(0, 10) ? ` from ${starts}` : ", yet to start";
+  const rest = when + (subscriptions.length > 1 ? `, and ${subscriptions.length - 1} more` : "");
+  return `as ${idInWords(String(external_id), SHOWN - "as ".length - rest.length)}${rest}`;
+}
 
 /** A whole ISO day, with or without a time: Lago refuses anything else only after the owner has said yes. */
 function isMoment(v: string): boolean {
@@ -145,19 +170,17 @@ function isMoment(v: string): boolean {
 }
 
 /**
- * The subscription Lago would take `id` to mean: the active one, read from Lago now, or else this customer's that has
- * yet to start. Lago's listing leaves that one out unless asked in a form a method can't send, so it comes from the realm's own
- * read, which may be five minutes old.
+ * This customer's subscriptions that have yet to start. Lago's listing leaves them out unless asked in a form a method
+ * can't send, so they come from the realm's own read, which may be five minutes old.
  */
-async function subscriptionWithId(gateway: unknown, id: string, customer: string): Promise<(LagoSubscriptionRecord & { customer: string }) | null> {
-  const [active] = await lagoNow<Row[]>(`subscription ${id}`, "subscriptions", lago(gateway).lagoSubscriptionShow({ external_id: id }));
-  if (active) return { ...asRecord(active), customer: String(active.external_customer_id) };
-  const [scheduled] = await read(gateway, `the subscriptions with the id ${id}`,
+const yetToStart = async (gateway: unknown, customer: string): Promise<Row[]> => {
+  const what = `the subscriptions of customer ${customer} that have yet to start`;
+  return uncapped(await read(gateway, what,
     `MATCH (books:LagoBooks {scope:'all'})-[:HAS_SUBSCRIPTION]->(s:LagoSubscription)
-     WHERE s.externalId = $id AND s.customerExternalId = $customer AND s.status = 'pending'
-     RETURN s.id AS lago_id, s.externalId AS external_id, s.status AS status, s.planCode AS plan_code LIMIT 512`, { id, customer });
-  return scheduled ? { ...asRecord(scheduled), customer } : null;
-}
+     WHERE s.customerExternalId = $customer AND s.status = 'pending'
+     RETURN s.id AS lago_id, s.externalId AS external_id, s.customerExternalId AS external_customer_id, s.status AS status,
+            s.planCode AS plan_code, s.subscriptionAt AS subscription_at LIMIT ${CAP}`, { customer }), what);
+};
 
 const asRecord = (s: Row): LagoSubscriptionRecord => ({
   lago_id: String(s.lago_id), external_id: String(s.external_id), status: String(s.status), plan_code: String(s.plan_code),
@@ -181,7 +204,7 @@ class Navigable extends Entity {
 export class LagoCustomerCommands extends Navigable {
   declare externalId: string;
 
-  /** Start billing this customer on a plan; a plan billed in advance is invoiced at once. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again with the same words sends nothing and says where that request stands; once Lago has the subscription, the answer is `status: "already"` with it, whatever name or start day is given. For an id in use on another plan it is `status: "refused"`: this never changes a plan. */
+  /** Start billing this customer on a plan; a plan billed in advance is invoiced at once. If they have the plan already under another id, the request says so, and a yes bills them for both. The owner is asked every time: until they approve, nothing is sent and the answer is `sent: false`, `status: "pending"`. Calling again with the same words sends nothing and says where that request stands; once Lago has the subscription, the answer is `status: "already"` with it, whatever name or start day is given. For an id in use on another plan it is `status: "refused"`: this never changes a plan. */
   async subscribe(subscription: Subscription): Promise<SubscribeOutcome> {
     const customerId = text(this.externalId);
     if (!customerId) throw new Error("this customer has no externalId, which Lago subscribes by");
@@ -193,27 +216,35 @@ export class LagoCustomerCommands extends Navigable {
     const startsAt = text(subscription.startsAt);
     if (startsAt && !isMoment(startsAt)) throw new Error(`startsAt is not an ISO date or date-time: ${startsAt}`);
 
-    const there = await subscriptionWithId(this.gateway, id, customerId);
+    // The one Lago would take the id to mean: the active one, whoever has it, or else this customer's that has yet to start.
+    const { subscriptions: [active] } = await lagoNow(`subscription ${id}`, "subscriptions", lago(this.gateway).lagoSubscriptionShow({ external_id: id }));
+    const scheduled = active ? [] : await yetToStart(this.gateway, customerId);
+    const there = active ?? scheduled.find((s) => s.external_id === id);
     if (there) {
-      const { customer: whose, ...record } = there;
-      if (whose !== customerId) return { ...refused(`The subscription id ${id} is in use for another customer`), subscription: null };
+      if (there.external_customer_id !== customerId) return { ...refused(`The subscription id ${id} is in use for another customer`), subscription: null };
+      const record = asRecord(there);
       if (record.plan_code !== plan) return { ...refused(`Subscription ${id} is on the plan ${record.plan_code} already, and Lago would change its plan to ${plan}. To bill ${plan} as well, give another subscriptionId`), subscription: record };
       return { ...already(`Lago has subscription ${id} on the plan ${plan} already (${record.status}), and its name and start stay as they are`), subscription: record };
     }
 
     // Read first, because Lago makes a customer it doesn't have.
-    const customers = await lagoNow<Row[]>(`customer ${customerId}`, "customers", lago(this.gateway).lagoCustomerShow({ external_id: customerId }));
+    const { customers } = await lagoNow(`customer ${customerId}`, "customers", lago(this.gateway).lagoCustomerShow({ external_id: customerId }));
     const customer = customers.find((c) => c.external_id === customerId);
-    if (!customer) throw new Error(`Lago has no customer ${customerId}. Nobody was asked and nothing was sent`);
+    if (!customer) throw notAsked(`Lago has no customer ${customerId}`);
     const zone = text(customer.applicable_timezone);
-    const priced = await lagoNow<Row>(`plan ${plan}`, "plan", lago(this.gateway).lagoPlanShow({ code: plan }));
+    const { plan: priced } = await lagoNow(`plan ${plan}`, "plan", lago(this.gateway).lagoPlanShow({ code: plan }));
+
+    // Under another id it may be the same sale billed twice, or meant: the owner is told, and decides.
+    const { subscriptions: billed, meta } = await lagoNow(`what customer ${customerId} has on plan ${plan}`, "subscriptions", lago(this.gateway).lagoSubscriptionShow({ external_customer_id: customerId, plan_code: plan }));
+    const whole = meta?.total_count === billed.length;
+    const others = [...billed, ...scheduled.filter((s) => s.plan_code === plan && !billed.some((b) => b.lago_id === s.lago_id))];
     const answer = await lago(this.gateway).lagoSubscriptionCreate({
       body: {
         customer: text(customer.name) ?? customerId,
         customer_id: idInWords(customerId),
         plan: text(priced.name) ?? plan,
         plan_code: idInWords(plan),
-        price: priceInWords(priced),
+        ...(!whole ? { already_on_this_plan: "could not be checked" } : others.length > 0 ? { already_on_this_plan: alreadyInWords(others) } : {}),
         ...termsInWords(priced),
         starts: startsAt ? startInWords(startsAt) : "when approved",
         ...(startsAt && zone && zone !== "UTC" ? { customer_time_zone: zone } : {}),
@@ -240,7 +271,7 @@ export class LagoInvoiceCommands extends Navigable {
   async writeOff(): Promise<Outcome> {
     const id = text(this.id);
     if (!id) throw new Error("not a Lago invoice: the object has no id; find one with a query first");
-    const invoice = await lagoNow<Row>(`invoice ${id}`, "invoice", lago(this.gateway).lagoInvoiceShow({ lago_id: id }));
+    const { invoice } = await lagoNow(`invoice ${id}`, "invoice", lago(this.gateway).lagoInvoiceShow({ lago_id: id }));
     const called = `invoice ${text(invoice.number) ?? id}`;
     if (invoice.status === "voided") return already(`Lago has ${called} voided already`);
     if (invoice.status !== "finalized") return refused(`Lago voids only a finalized invoice, and ${called} is ${invoice.status}`);
@@ -253,7 +284,7 @@ export class LagoInvoiceCommands extends Navigable {
     const whole = inWords(invoice.total_amount_cents, invoice.currency, called);
     const customer = (invoice.customer ?? {}) as Row;
     const customerId = text(customer.external_id);
-    if (!customerId) throw new Error(`${called} names no customer in Lago, so the owner could not see whose it is. Nobody was asked and nothing was sent`);
+    if (!customerId) throw notAsked(`${called} names no customer in Lago, so the owner could not see whose it is`);
     return outcome(await lago(this.gateway).lagoInvoiceVoid({
       lago_id: id,
       body: {

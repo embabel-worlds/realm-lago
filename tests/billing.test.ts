@@ -14,13 +14,16 @@ const INVOICE = {
 const held = (status: string) => ({ held: true, request: "req_1", requested: "req_1", status, note: `it is ${status}` });
 
 /** Lago as the methods reach it: what it has now, the subscriptions yet to start as the realm's own read has them, and each write kept. */
-function lago(has: { customer?: object | null; plan?: object | null; active?: object[]; scheduled?: object[]; invoice?: object | null; answer?: object } = {}) {
+function lago(has: { customer?: object | null; plan?: object | null; active?: object[]; scheduled?: object[]; onPlan?: object[]; onPlanInAll?: number; invoice?: object | null; answer?: object } = {}) {
   const found = (key: string, record: object | null) => vi.fn(async (_: object) => { if (!record) throw new Error("api-status"); return { [key]: record }; });
   const lagobilling = {
     // Lago's listing: an id it doesn't have is an empty list, not an error.
     lagoCustomerShow: found("customers", has.customer === null ? [] : [has.customer ?? CUSTOMER]),
     lagoPlanShow: found("plan", has.plan === undefined ? PLAN : has.plan),
-    lagoSubscriptionShow: found("subscriptions", has.active ?? []),
+    // Asked for one id, or for what this customer has on the plan.
+    lagoSubscriptionShow: vi.fn(async (args: { external_id?: string }) => (args.external_id
+      ? { subscriptions: has.active ?? [] }
+      : { subscriptions: has.onPlan ?? [], meta: { total_count: has.onPlanInAll ?? has.onPlan?.length ?? 0 } })),
     lagoInvoiceShow: found("invoice", has.invoice === undefined ? INVOICE : has.invoice),
     lagoSubscriptionCreate: vi.fn(async (_: object) => has.answer ?? held("pending")),
     lagoInvoiceVoid: vi.fn(async (_: object) => has.answer ?? held("pending")),
@@ -123,10 +126,38 @@ describe("LagoCustomer.subscribe", () => {
       subscription: { lago_id: "s1", external_id: "deal-4054", status: "active", plan_code: "pro", started_at: "2026-01-01T00:00:00Z" },
     });
     nothingSent(g);
-    const later = lago({ scheduled: [{ lago_id: "s2", external_id: "deal-4054", status: "pending", plan_code: "pro" }] });
+    const later = lago({ scheduled: [{ lago_id: "s2", external_id: "deal-4054", external_customer_id: "acme.example", status: "pending", plan_code: "pro" }] });
     expect(await customer(later).subscribe(pro)).toMatchObject({ status: "already", subscription: { lago_id: "s2", status: "pending" } });
-    expect(later.realm.query.mock.calls[0][0]).toMatchObject({ params: { id: "deal-4054", customer: "acme.example" } });
+    expect(later.realm.query.mock.calls[0][0]).toMatchObject({ params: { customer: "acme.example" } });
     nothingSent(later);
+  });
+
+  // The likeliest way to bill twice, and sometimes meant: so it is said, and not refused.
+  it("says when the customer is on this plan already, under another id", async () => {
+    const s = (id: string, more: object) => ({ lago_id: id, external_id: id, external_customer_id: "acme.example", status: "active", plan_code: "pro", started_at: "2026-01-31T09:00:00.000Z", ...more });
+    const later = (id: string, more: object = {}) => s(id, { status: "pending", started_at: null, subscription_at: "2999-03-01T00:00:00Z", ...more });
+    const long = `${"a".repeat(80)}-0001`;
+    for (const [has, said] of [
+      [{ onPlan: [s("deal-1", {})] }, "as deal-1 since 2026-01-31"],
+      [{ scheduled: [later("deal-2")] }, "as deal-2 from 2999-03-01"],
+      // A plan change that waits for the period's end carries the day its subscription first started.
+      [{ scheduled: [later("deal-2", { subscription_at: "2025-03-01T00:00:00Z" })] }, "as deal-2, yet to start"],
+      [{ onPlan: [s("deal-1", {}), s("deal-0", {})], scheduled: [later("deal-2")] }, "as deal-1 since 2026-01-31, and 2 more"],
+      // The realm's own read, minutes old, may still have as scheduled what has started.
+      [{ onPlan: [s("deal-1", {})], scheduled: [later("deal-1")] }, "as deal-1 since 2026-01-31"],
+      [{ onPlan: [s(long, {}), s("deal-0", {})] }, `as ${"a".repeat(13)}…${"a".repeat(9)}-0001 since 2026-01-31, and 1 more`],
+      [{ scheduled: [later("deal-3", { plan_code: "basic" })] }, undefined],
+      [{}, undefined],
+      // Lago has more than it listed: neither silence nor a part of them would be true.
+      [{ onPlan: [s("deal-1", {})], onPlanInAll: 101 }, "could not be checked"],
+    ] as const) {
+      const g = lago(has as never);
+      expect((await customer(g).subscribe(pro)).status).toBe("pending");
+      const [{ body }] = g.lagobilling.lagoSubscriptionCreate.mock.calls[0] as [{ body: Record<string, string> }];
+      expect(body.already_on_this_plan).toBe(said);
+      expect(body.already_on_this_plan?.length ?? 0).toBeLessThanOrEqual(60);
+      expect(g.lagobilling.lagoSubscriptionShow.mock.calls).toEqual([[{ external_id: "deal-4054" }], [{ external_customer_id: "acme.example", plan_code: "pro" }]]);
+    }
   });
 
   it("never changes a plan, and never takes another customer's id", async () => {
@@ -155,6 +186,8 @@ describe("LagoCustomer.subscribe", () => {
       [{ plan: { ...PLAN, minimum_commitment: { amount_cents: null } } }, pro, /minimum of plan pro has no amount/],
       [{ plan: null }, pro, /plan pro could not be read.*nothing was sent/],
       [{ plan: { ...PLAN, amount_cents: null } }, pro, /plan pro has no amount/],
+      // Lago prices some plans by rate cards, which its plan record leaves out: the amount alone would read as free.
+      [{ plan: { ...PLAN, amount_cents: 0, interval: null } }, pro, /plan pro has no billing interval/],
     ] as const) {
       const g = lago(has);
       await expect(customer(g).subscribe(args as never)).rejects.toThrow(why);
@@ -169,6 +202,10 @@ describe("LagoCustomer.subscribe", () => {
     partly.realm.query.mockResolvedValue({ rows: [], warnings: ["PARTIAL_RESULT: the source failed"] } as never);
     await expect(customer(partly).subscribe(pro)).rejects.toThrow(/could not be read in full/);
     nothingSent(partly);
+    // One of those left out could be this very id.
+    const cut = lago({ scheduled: Array.from({ length: 512 }, (_, i) => ({ external_id: `s-${i}`, plan_code: "basic" })) });
+    await expect(customer(cut).subscribe(pro)).rejects.toThrow(/yet to start has more than 511/);
+    nothingSent(cut);
   });
 });
 

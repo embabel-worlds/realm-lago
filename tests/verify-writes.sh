@@ -50,7 +50,7 @@ for (const [path, methods] of Object.entries(spec.paths))
 const lagobilling = {};
 for (const [id, op] of Object.entries(ops)) lagobilling[id] = (args = {}) => {
   let path = op.path; const query = new URLSearchParams();
-  for (const p of op.params) p.in === "path" ? (path = path.replace(`{${p.name}}`, encodeURIComponent(args[p.name]))) : query.set(p.name, args[p.name]);
+  for (const p of op.params) p.in === "path" ? (path = path.replace(`{${p.name}}`, encodeURIComponent(args[p.name]))) : args[p.name] !== undefined && query.set(p.name, args[p.name]);
   return http(op.method, query.size ? `${path}?${query}` : path, args.body);
 };
 // The realm's own read, which finds a subscription that has yet to start: none here.
@@ -77,6 +77,11 @@ const { LagoCustomer, LagoInvoice } = await import(pathToFileURL(process.env.HAN
   check("Lago itself makes no second one, and leaves its start", again.lago_id === s1.subscription.lago_id && again.started_at === s1.subscription.started_at, JSON.stringify(again));
   const subs = (await http("GET", `/subscriptions?external_customer_id=${tag}`)).subscriptions;
   check("so there is exactly one", subs.length === 1, `${subs.length}`);
+
+  // What the request's warning rests on: another id is another subscription, listed by customer and plan with how many there are.
+  await customer.subscribe({ planCode: tag, subscriptionId: `${tag}-other` });
+  const both = await lagobilling.lagoSubscriptionShow({ external_customer_id: tag, plan_code: tag });
+  check("another id is a second one, and Lago lists both by customer and plan", both.subscriptions.length === 2 && both.meta.total_count === 2, JSON.stringify(both.meta));
 
   console.log("-- LagoInvoice.writeOff");
   const inv = (await http("POST", "/invoices", { invoice: { external_customer_id: tag, currency: "USD", fees: [{ add_on_code: tag, units: 1 }] } })).invoice;
